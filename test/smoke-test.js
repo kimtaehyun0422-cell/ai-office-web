@@ -247,6 +247,141 @@ async function mainSuite() {
 
     r = await api('/api/unknown');
     ok(r.status === 404 && r.json && r.json.error, '없는 API 주소는 JSON 404');
+
+    /* ---------------- 사진·파일 첨부 ---------------- */
+
+    // 1x1 투명 PNG
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+    r = await api('/api/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: '점심 메뉴.png', mimeType: 'image/png', dataBase64: pngBase64 })
+    });
+    ok(r.status === 200 && r.json && r.json.ok === true && r.json.file && r.json.file.url,
+      'POST /api/upload (이미지) → 200 OK 와 url', r.text.slice(0, 200));
+    const pngFile = (r.json && r.json.file) || {};
+    ok(pngFile.name === '점심 메뉴.png', '업로드 응답에 원래 파일명이 유지됨');
+    ok(pngFile.mimeType === 'image/png', '업로드 응답에 mimeType 이 담김');
+    ok(/^\/uploads\/[A-Za-z0-9._-]+$/.test(pngFile.url || ''), '저장 파일명은 안전한 ASCII 이름');
+    ok(pngFile.size === Buffer.from(pngBase64, 'base64').length, '업로드 응답의 size 가 실제 바이트 수와 같음');
+
+    r = await api(pngFile.url);
+    ok(r.status === 200 && r.text.length > 0, 'GET ' + pngFile.url + ' → 200 OK');
+
+    r = await api('/api/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        room: 'directive', sender: 'user', target: 'muse', text: '', isAgent: false,
+        attachments: [{ name: pngFile.name, url: pngFile.url, mimeType: pngFile.mimeType, size: pngFile.size }]
+      })
+    });
+    ok(r.status === 200 && r.json && r.json.message && r.json.message.attachments.length === 1,
+      '텍스트 없이 첨부만 있는 메시지 전송 → 200 OK');
+    const attachMsgId = r.json && r.json.message && r.json.message.id;
+    ok(r.json && r.json.message && r.json.message.attachments[0].url === pngFile.url, '메시지에 첨부 url 이 보존됨');
+
+    r = await api('/api/messages?room=directive&since=' + (attachMsgId - 1));
+    const attachMsg = r.json && r.json.messages.find((m) => m.id === attachMsgId);
+    ok(attachMsg && attachMsg.attachments && attachMsg.attachments[0].name === '점심 메뉴.png',
+      'GET /api/messages 응답에도 attachments 가 포함됨');
+
+    const xlsxBase64 = Buffer.from('fake-xlsx-bytes').toString('base64');
+    r = await api('/api/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: '견적서.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', dataBase64: xlsxBase64 })
+    });
+    ok(r.status === 200 && r.json.file.url.endsWith('.xlsx'), '엑셀 파일 업로드 → .xlsx 로 저장됨');
+    const sheetUrl = r.json.file.url;
+
+    const sheetRes = await fetch(ctx.base + sheetUrl);
+    ok(sheetRes.status === 200, 'GET ' + sheetUrl + ' → 200 OK');
+    ok(/attachment/.test(sheetRes.headers.get('content-disposition') || ''), '이미지가 아닌 파일은 attachment 로 내려받게 헤더 처리');
+    ok(/spreadsheetml\.sheet/.test(sheetRes.headers.get('content-type') || ''), '엑셀 파일의 Content-Type 이 올바름');
+    await sheetRes.arrayBuffer();
+
+    const pngRes = await fetch(ctx.base + pngFile.url);
+    ok(/image\/png/.test(pngRes.headers.get('content-type') || ''), '이미지의 Content-Type 이 image/png');
+    ok(/inline/.test(pngRes.headers.get('content-disposition') || ''), '이미지는 inline 으로 바로 보여 줌');
+    await pngRes.arrayBuffer();
+
+    // data URL 통째로 넣기
+    r = await api('/api/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: 'data-url.png', dataBase64: 'data:image/png;base64,' + pngBase64 })
+    });
+    ok(r.status === 200 && r.json.file.mimeType === 'image/png', 'data: URL 형태로 넣어도 mimeType 을 읽어냄');
+
+    // 거부 케이스
+    r = await api('/api/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mimeType: 'image/png', dataBase64: pngBase64 })
+    });
+    ok(r.status === 400 && r.json.error.code === 'MISSING_FILENAME', 'filename 없이 업로드 → 400');
+
+    r = await api('/api/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: 'broken.png', mimeType: 'image/png', dataBase64: '!!!not-base64!!!' })
+    });
+    ok(r.status === 400 && r.json.error.code === 'INVALID_BASE64', '잘못된 base64 → 400');
+
+    const bigBase64 = Buffer.alloc(5 * 1024 * 1024 + 10, 1).toString('base64');
+    r = await api('/api/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: 'big.bin', mimeType: 'application/octet-stream', dataBase64: bigBase64 })
+    });
+    ok(r.status === 413 && r.json && r.json.error && r.json.error.code === 'FILE_TOO_LARGE', '5MB 초과 파일 → 413');
+
+    r = await api('/api/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ room: 'directive', sender: 'user', target: 'muse', text: '', isAgent: false })
+    });
+    ok(r.status === 400, '텍스트도 첨부도 없으면 400');
+
+    r = await api('/api/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        room: 'directive', sender: 'user', target: 'muse', text: '이상한 첨부', isAgent: false,
+        attachments: [{ name: 'x', url: 'javascript:alert(1)' }, { name: 'ok.png', url: pngFile.url, mimeType: 'image/png' }]
+      })
+    });
+    ok(r.status === 200 && r.json.message.attachments.length === 1, 'http(s)/uploads 가 아닌 첨부 url 은 걸러짐');
+
+    // 에이전트도 첨부를 보낼 수 있음 (회의방 순서 무관하게 directive 방)
+    r = await api('/api/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        room: 'directive', sender: 'muse', isAgent: true, text: '견적서 보내드려요.',
+        attachments: [{ name: '견적서.xlsx', url: sheetUrl, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 15 }]
+      })
+    });
+    ok(r.status === 200 && r.json.message.attachments.length === 1 && r.json.message.isAgent === true, '에이전트 답장에도 첨부 가능');
+
+    r = await api('/uploads/..%2Fstore.json');
+    ok(r.status === 404 || r.status === 400 || r.status === 403, '경로 탐색 업로드 요청은 거부됨', 'status ' + r.status);
+
+    r = await api('/uploads/nosuchfile.png');
+    ok(r.status === 404, '없는 업로드 파일 → 404');
+
+    r = await api('/agent-guide.md');
+    ok(r.status === 200 && r.text.includes('/api/upload') && r.text.includes('attachments'), '안내서에 업로드/첨부 방법이 추가됨');
+
+    r = await api('/agent-guide.json');
+    ok(r.status === 200 && r.json.endpoints.some((e) => e.path === '/api/upload'), '기계용 안내서에 /api/upload 가 목록에 있음');
+
+    // 업로드 파일이 실제로 디스크에 쌓였는지
+    const uploadsDir = path.join(ctx.dataDir, 'uploads');
+    const stored = fs.existsSync(uploadsDir) ? fs.readdirSync(uploadsDir) : [];
+    ok(stored.some((f) => f.endsWith('.png')) && stored.some((f) => f.endsWith('.xlsx')), '업로드 파일이 data/uploads/ 에 저장됨');
   } finally {
     const code = await stopServer(ctx.child);
     ok(code === 0, 'SIGTERM 으로 서버가 깔끔하게 종료됨 (exit 0)', 'exit code: ' + code);

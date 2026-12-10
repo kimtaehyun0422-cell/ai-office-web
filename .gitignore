@@ -1,5 +1,6 @@
 node_modules/
 data/store.json
+data/uploads/
 data/*.tmp
 data/*.broken-*.json
 *.log

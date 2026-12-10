@@ -14,11 +14,13 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = process.env.OFFICE_DATA ? path.resolve(process.env.OFFICE_DATA) : path.join(ROOT, 'data');
 const STORE_FILE = path.join(DATA_DIR, 'store.json');
+const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -29,6 +31,10 @@ const DEMO = process.argv.includes('--demo') || String(process.env.DEMO || '') =
 const MAX_TEXT = 4000;
 const MAX_MESSAGES = 2000;
 const MAX_AGENTS = 5;
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5MB
+const MAX_UPLOAD_BODY = 8 * 1024 * 1024; // base64 팽창분 포함 여유
+const MAX_ATTACHMENTS = 10;
+const MAX_FILE_NAME = 120;
 const DEFAULT_HEARTBEAT = 25;
 const DEFAULT_DURATION_MIN = 10;
 
@@ -44,7 +50,44 @@ const MIME = {
   '.ico': 'image/x-icon',
   '.txt': 'text/plain; charset=utf-8',
   '.md': 'text/markdown; charset=utf-8',
-  '.woff2': 'font/woff2'
+  '.woff2': 'font/woff2',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.pdf': 'application/pdf',
+  '.csv': 'text/csv; charset=utf-8',
+  '.zip': 'application/zip',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.xls': 'application/vnd.ms-excel',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.doc': 'application/msword',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.hwp': 'application/x-hwp',
+  '.hwpx': 'application/x-hwpx',
+  '.mp3': 'audio/mpeg',
+  '.mp4': 'video/mp4'
+};
+
+// 업로드 파일 확장자를 정할 때 쓰는 MIME → 확장자 표
+const EXT_BY_MIME = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'image/svg+xml': '.svg',
+  'application/pdf': '.pdf',
+  'text/plain': '.txt',
+  'text/markdown': '.md',
+  'text/csv': '.csv',
+  'application/zip': '.zip',
+  'application/json': '.json',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/vnd.ms-excel': '.xls',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/msword': '.doc',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+  'application/vnd.ms-powerpoint': '.ppt'
 };
 
 /* ----------------------------- 시간 도우미 ----------------------------- */
@@ -112,6 +155,10 @@ function ensureDataDir() {
   try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (_) { /* ignore */ }
 }
 
+function ensureUploadDir() {
+  try { fs.mkdirSync(UPLOAD_DIR, { recursive: true }); } catch (_) { /* ignore */ }
+}
+
 function migrate(s) {
   const base = defaultStore();
   if (!s || typeof s !== 'object') return base;
@@ -155,6 +202,7 @@ function migrate(s) {
       senderName: String(m.senderName || ''),
       target: m.target ? String(m.target) : null,
       text: String(m.text).slice(0, MAX_TEXT),
+      attachments: migrateAttachments(m.attachments),
       isAgent: !!m.isAgent,
       system: !!m.system,
       createdAt: m.createdAt || nowIso(),
@@ -229,6 +277,103 @@ function clampInt(value, min, max, fallback) {
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
+/* ------------------------------- 첨부 파일 ------------------------------- */
+
+// 사람이 올린 원래 이름을 화면·헤더에 쓸 수 있게 다듬습니다. (경로·제어문자 제거)
+function cleanFileName(raw) {
+  let name = String(raw === undefined || raw === null ? '' : raw)
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop()
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim();
+  if (!name || name === '.' || name === '..') name = 'file';
+  const chars = Array.from(name);
+  if (chars.length > MAX_FILE_NAME) {
+    const dot = name.lastIndexOf('.');
+    let ext = dot > 0 && name.length - dot <= 12 ? name.slice(dot) : '';
+    if (!/^\.[A-Za-z0-9]{1,10}$/.test(ext)) ext = '';
+    name = chars.slice(0, MAX_FILE_NAME - ext.length).join('') + ext;
+  }
+  return name;
+}
+
+// 저장 파일 확장자: 원래 이름의 확장자를 우선 쓰고, 없으면 MIME 으로 정합니다.
+function uploadExt(name, mimeType) {
+  const fromName = path.extname(name || '').toLowerCase();
+  if (/^\.[a-z0-9]{1,10}$/.test(fromName)) return fromName;
+  const byMime = EXT_BY_MIME[String(mimeType || '').toLowerCase()];
+  return byMime || '.bin';
+}
+
+function mimeByExt(ext) {
+  const type = MIME[String(ext || '').toLowerCase()];
+  return type ? String(type).split(';')[0].trim() : 'application/octet-stream';
+}
+
+// 한글 파일명도 다운로드 이름이 그대로 보이게 (RFC 5987)
+function contentDisposition(kind, filename) {
+  const name = String(filename || 'file');
+  const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  const encoded = encodeURIComponent(name).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+  return kind + '; filename="' + ascii + '"; filename*=UTF-8\'\'' + encoded;
+}
+
+function metaPathFor(filePath) {
+  return filePath + '.meta.json';
+}
+
+function readUploadMeta(filePath) {
+  try {
+    const raw = fs.readFileSync(metaPathFor(filePath), 'utf8');
+    const meta = JSON.parse(raw);
+    return meta && typeof meta === 'object' ? meta : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+// 메시지에 담기는 첨부 정보를 검증·정리합니다. (에이전트가 직접 URL 을 붙일 수도 있음)
+function normalizeAttachments(raw) {
+  if (raw === undefined || raw === null || raw === '') return [];
+  if (!Array.isArray(raw)) {
+    const err = new Error('attachments 는 배열이어야 합니다.');
+    err.status = 400;
+    err.code = 'INVALID_ATTACHMENTS';
+    throw err;
+  }
+  const out = [];
+  for (const item of raw.slice(0, MAX_ATTACHMENTS)) {
+    if (!item || typeof item !== 'object') continue;
+    const url = String(item.url || item.path || '').trim();
+    if (!url || url.length > 1000) continue;
+    if (!url.startsWith('/uploads/') && !/^https?:\/\//i.test(url)) continue;
+    const name = cleanFileName(item.name || url.split('/').pop() || 'file');
+    const mimeType = String(item.mimeType || item.type || '').toLowerCase().slice(0, 100);
+    const size = Math.max(0, Math.min(MAX_UPLOAD_BYTES, Math.round(Number(item.size) || 0)));
+    out.push({ name, url, mimeType, size });
+  }
+  return out;
+}
+
+// store.json 을 읽을 때 예전 메시지에는 attachments 가 없습니다.
+function migrateAttachments(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw.slice(0, MAX_ATTACHMENTS)) {
+    if (!item || typeof item !== 'object') continue;
+    const url = String(item.url || '').trim();
+    if (!url) continue;
+    out.push({
+      name: String(item.name || url.split('/').pop() || 'file').slice(0, MAX_FILE_NAME),
+      url,
+      mimeType: String(item.mimeType || '').slice(0, 100),
+      size: Math.max(0, Math.round(Number(item.size) || 0))
+    });
+  }
+  return out;
+}
+
 function findAgent(key) {
   if (key === undefined || key === null || key === '') return null;
   const k = String(key).trim();
@@ -281,6 +426,7 @@ function messageView(m) {
     target: m.target,
     targetName: m.target ? agentName(m.target) : null,
     text: m.text,
+    attachments: migrateAttachments(m.attachments),
     isAgent: !!m.isAgent,
     system: !!m.system,
     createdAt: m.createdAt,
@@ -327,6 +473,7 @@ function addMessage(fields) {
     senderName: fields.senderName || agentName(fields.sender),
     target: fields.target || null,
     text: String(fields.text || '').slice(0, MAX_TEXT),
+    attachments: Array.isArray(fields.attachments) ? fields.attachments : [],
     isAgent: !!fields.isAgent,
     system: !!fields.system,
     createdAt: nowIso(),
@@ -460,13 +607,14 @@ function fail(res, status, code, message, extra) {
   sendJson(res, status, Object.assign({ ok: false, error: { code, message } }, extra || {}));
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes) {
+  const limit = Number(maxBytes) > 0 ? Number(maxBytes) : 256 * 1024;
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > 256 * 1024) {
+      if (size > limit) {
         const err = new Error('요청 본문이 너무 큽니다.');
         err.status = 413;
         err.code = 'PAYLOAD_TOO_LARGE';
@@ -581,6 +729,14 @@ async function handle(req, res) {
 
   if (pathname === '/api/messages' && method === 'POST') {
     return postMessage(req, res);
+  }
+
+  if (pathname === '/api/upload' && method === 'POST') {
+    return postUpload(req, res);
+  }
+
+  if (pathname.startsWith('/uploads/') && (method === 'GET' || method === 'HEAD')) {
+    return serveUpload(req, res, pathname);
   }
 
   if (pathname === '/api/messages' && method === 'DELETE') {
@@ -736,7 +892,10 @@ async function postMessage(req, res) {
 
   const rawText = typeof body.text === 'string' ? body.text : '';
   const text = rawText.replace(/\r\n/g, '\n').trim();
-  if (!text) return fail(res, 400, 'EMPTY_TEXT', 'text 를 입력해 주세요.');
+  const attachments = normalizeAttachments(body.attachments);
+  if (!text && !attachments.length) {
+    return fail(res, 400, 'EMPTY_TEXT', 'text 또는 attachments 를 보내 주세요. (사진·파일만 보낼 때는 text 를 비워도 됩니다.)');
+  }
   if (Array.from(text).length > MAX_TEXT) {
     return fail(res, 400, 'TEXT_TOO_LONG', '메시지는 ' + MAX_TEXT + '자까지 보낼 수 있습니다.');
   }
@@ -786,7 +945,7 @@ async function postMessage(req, res) {
     }
   }
 
-  const msg = addMessage({ room, sender: senderId, senderName, target, text, isAgent });
+  const msg = addMessage({ room, sender: senderId, senderName, target, text, isAgent, attachments });
 
   let readMarked = 0;
   if (isAgent && room === 'directive') {
@@ -819,6 +978,127 @@ async function postMessage(req, res) {
     nextAgentId,
     nextAgentName: nextAgentId ? agentName(nextAgentId) : null,
     agent: agent ? agentView(agent, nowMs()) : null
+  });
+}
+
+/* ------------------------------- 파일 업로드 ------------------------------- */
+
+async function postUpload(req, res) {
+  const body = await readJsonBody(req, MAX_UPLOAD_BODY);
+  const rawName = body.filename !== undefined ? body.filename : (body.name !== undefined ? body.name : body.fileName);
+  if (!rawName) {
+    return fail(res, 400, 'MISSING_FILENAME', 'filename 에 파일 이름을 넣어 주세요.', {
+      example: { filename: '보고서.pdf', mimeType: 'application/pdf', dataBase64: '<base64>' }
+    });
+  }
+  const name = cleanFileName(rawName);
+
+  let raw = body.dataBase64 !== undefined ? body.dataBase64
+    : (body.data !== undefined ? body.data
+      : (body.base64 !== undefined ? body.base64 : body.contentBase64));
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return fail(res, 400, 'MISSING_DATA', 'dataBase64 에 파일 내용(base64)을 넣어 주세요.');
+  }
+
+  let mimeType = String(body.mimeType || body.type || '').trim().toLowerCase().slice(0, 100);
+
+  // data:image/png;base64,.... 처럼 통째로 넣어도 됩니다.
+  const dataUrl = /^data:([^;,]*)(?:;[^,]*)?,/i.exec(raw);
+  if (dataUrl) {
+    if (!mimeType) mimeType = String(dataUrl[1] || '').trim().toLowerCase();
+    raw = raw.slice(dataUrl[0].length);
+  }
+
+  raw = raw.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  if (!raw || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) {
+    return fail(res, 400, 'INVALID_BASE64', 'dataBase64 가 올바른 base64 가 아닙니다.');
+  }
+
+  const buffer = Buffer.from(raw, 'base64');
+  if (!buffer.length) {
+    return fail(res, 400, 'INVALID_BASE64', '파일 내용이 비어 있습니다.');
+  }
+  if (buffer.length > MAX_UPLOAD_BYTES) {
+    return fail(res, 413, 'FILE_TOO_LARGE', '파일은 ' + Math.round(MAX_UPLOAD_BYTES / 1024 / 1024) + 'MB 까지 올릴 수 있습니다.', {
+      maxBytes: MAX_UPLOAD_BYTES, size: buffer.length
+    });
+  }
+
+  const ext = uploadExt(name, mimeType);
+  if (!mimeType) mimeType = mimeByExt(ext);
+
+  const storedName = Date.now().toString(36) + '-' + randomHex(8) + ext;
+  const filePath = path.join(UPLOAD_DIR, storedName);
+
+  try {
+    ensureUploadDir();
+    fs.writeFileSync(filePath, buffer);
+    fs.writeFileSync(metaPathFor(filePath), JSON.stringify({
+      name, mimeType, size: buffer.length, uploadedAt: nowIso(), storedName
+    }), 'utf8');
+  } catch (err) {
+    console.error('[AI 오피스] 업로드 저장 실패:', err.message);
+    return fail(res, 500, 'UPLOAD_FAILED', '파일을 저장하지 못했습니다.');
+  }
+
+  const url = '/uploads/' + encodeURIComponent(storedName);
+  return sendJson(res, 200, {
+    ok: true,
+    file: {
+      name,
+      storedName,
+      url,
+      mimeType,
+      size: buffer.length,
+      uploadedAt: nowIso()
+    },
+    // 그대로 POST /api/messages 의 attachments 에 넣으면 됩니다.
+    attachment: { name, url, mimeType, size: buffer.length }
+  });
+}
+
+function randomHex(bytes) {
+  try { return crypto.randomBytes(bytes).toString('hex'); } catch (_) { return Math.random().toString(16).slice(2, 2 + bytes * 2); }
+}
+
+function serveUpload(req, res, pathname) {
+  const raw = pathname.slice('/uploads/'.length);
+  let name;
+  try { name = decodeURIComponent(raw); } catch (_) {
+    return fail(res, 400, 'BAD_PATH', '파일 경로가 올바르지 않습니다.');
+  }
+  name = String(name || '').trim();
+  if (!name || name !== path.basename(name) || name.startsWith('.') || name.includes('\\') || name.includes('\u0000')) {
+    return fail(res, 404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
+  }
+
+  const filePath = path.join(UPLOAD_DIR, name);
+  if (!filePath.startsWith(UPLOAD_DIR + path.sep)) {
+    return fail(res, 403, 'FORBIDDEN', '접근할 수 없는 경로입니다.');
+  }
+
+  fs.readFile(filePath, (err, data) => {
+    if (err) {
+      return fail(res, 404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
+    }
+    const meta = readUploadMeta(filePath);
+    const ext = path.extname(name).toLowerCase();
+    const mimeType = (meta.mimeType && /^[\w.+-]+\/[\w.+-]+$/.test(meta.mimeType)) ? meta.mimeType : mimeByExt(ext);
+    const displayName = meta.name ? cleanFileName(meta.name) : name;
+    // 이미지는 바로 보여 주고, 그 밖의 파일은 다운로드로 내려줍니다.
+    const inline = /^image\//i.test(mimeType) && mimeType !== 'image/svg+xml';
+
+    const headers = {
+      'Content-Type': mimeType,
+      'Content-Length': data.length,
+      'Cache-Control': 'public, max-age=86400',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': contentDisposition(inline ? 'inline' : 'attachment', displayName)
+    };
+    if (!inline) headers['Content-Security-Policy'] = 'sandbox';
+    res.writeHead(200, headers);
+    if (req.method === 'HEAD') return res.end();
+    res.end(data);
   });
 }
 
@@ -1024,11 +1304,13 @@ function guideJson(req, url) {
     timeZone: OFFICE_TZ,
     agents: guideIntroAgents(),
     polling: { heartbeatSeconds: DEFAULT_HEARTBEAT, recommendMessagePollSeconds: 5 },
-    limits: { maxTextLength: MAX_TEXT, maxAgents: MAX_AGENTS },
+    limits: { maxTextLength: MAX_TEXT, maxAgents: MAX_AGENTS, maxUploadBytes: MAX_UPLOAD_BYTES, maxAttachments: MAX_ATTACHMENTS },
     endpoints: [
       { method: 'GET', path: '/api/state', description: '에이전트 목록, 마지막 확인 시각, 회의 상태를 조회합니다.' },
-      { method: 'GET', path: '/api/messages?room=directive|chat&since=<id>&agent=<agentId>&limit=<n>&unread=1', description: '새 메시지를 조회합니다. agent 를 넣으면 그 에이전트에게 온 지시와 그 에이전트의 발언만 돌아오고, 지시는 확인됨으로 표시됩니다. unread=1 은 미확인 지시만 돌려줍니다.' },
-      { method: 'POST', path: '/api/messages', description: '메시지를 보냅니다. 본문: { room, sender, target, text, isAgent }' },
+      { method: 'GET', path: '/api/messages?room=directive|chat&since=<id>&agent=<agentId>&limit=<n>&unread=1', description: '새 메시지를 조회합니다. agent 를 넣으면 그 에이전트에게 온 지시와 그 에이전트의 발언만 돌아오고, 지시는 확인됨으로 표시됩니다. unread=1 은 미확인 지시만 돌려줍니다. 각 메시지의 attachments 배열에 사진·파일 주소가 들어 있습니다.' },
+      { method: 'POST', path: '/api/messages', description: '메시지를 보냅니다. 본문: { room, sender, target, text, isAgent, attachments } — attachments 는 [{ name, url, mimeType, size }] 이고, 파일만 보낼 때는 text 를 비워도 됩니다.' },
+      { method: 'POST', path: '/api/upload', description: '사진·파일을 올립니다. 본문: { filename, mimeType, dataBase64 } (최대 5MB). 돌아온 file.url 을 attachments 에 넣어 메시지로 보내면 상대가 읽습니다.' },
+      { method: 'GET', path: '/uploads/<storedName>', description: '올린 파일을 받습니다. 이미지는 그대로, 그 밖의 파일은 다운로드로 내려갑니다.' },
       { method: 'POST', path: '/api/heartbeat', description: '에이전트 확인 시각을 갱신합니다. 본문: { agentId }' },
       { method: 'POST', path: '/api/meeting', description: '회의를 시작/종료합니다. 본문: { action: "start"|"stop", maxTurns, order }' }
     ],
@@ -1079,10 +1361,17 @@ function guideMarkdown(req, url) {
     '- `since` 없이 부르면 최근 메시지를 돌려줍니다.',
     '',
     '### POST /api/messages',
-    '본문: `{ "room": "directive" | "chat", "sender": "<내 id>", "target": "<상대 id>", "text": "내용", "isAgent": true }`',
+    '본문: `{ "room": "directive" | "chat", "sender": "<내 id>", "target": "<상대 id>", "text": "내용", "isAgent": true, "attachments": [{ "name": "보고서.pdf", "url": "/uploads/...", "mimeType": "application/pdf", "size": 12345 }] }`',
     '- 사람이 보내는 지시는 `sender: "user"`, `target: "<에이전트 id>"`, `isAgent: false` 입니다.',
     '- 에이전트 답장은 `sender: "<내 id>"`, `isAgent: true` 입니다. directive 방에서 target 은 생략해도 됩니다.',
     '- 메시지는 최대 ' + MAX_TEXT + '자입니다.',
+    '- `attachments` 는 선택입니다. 사진·파일만 보낼 때는 `text` 를 비워도 됩니다.',
+    '',
+    '### POST /api/upload — 사진·파일 올리기',
+    '본문: `{ "filename": "사진.jpg", "mimeType": "image/jpeg", "dataBase64": "<base64>" }` (최대 5MB, `data:image/jpeg;base64,...` 통째로 넣어도 됨)',
+    '돌아온 `file.url` 을 그대로 `attachments` 에 넣어 `POST /api/messages` 로 보내면 상대 화면에 사진 썸네일이나 파일 카드로 보입니다. 다른 메시지의 `attachments` 도 같은 형식이라 받은 파일을 그대로 다시 보낼 수 있습니다.',
+    '- `GET /uploads/<storedName>` 으로 내려받습니다. 이미지는 화면에 바로, 그 밖의 파일(엑셀·PDF 등)은 다운로드로 받아집니다.',
+    '- 파일은 서버의 `data/uploads/` 에 쌓입니다. 무료 호스팅(Render 등)은 재시작하면 사라질 수 있습니다.',
     '',
     '### POST /api/heartbeat',
     '본문: `{ "agentId": "muse" }` → 마지막 확인 시각이 갱신되고 화면에 "연결됨"으로 표시됩니다.',
@@ -1107,6 +1396,8 @@ function guideMarkdown(req, url) {
     'curl -s "$BASE/api/state"',
     'curl -s -X POST "$BASE/api/heartbeat" -H "Content-Type: application/json" -d \'{"agentId":"muse"}\'',
     'curl -s "$BASE/api/messages?room=directive&agent=muse&since=0"',
+    'curl -s -X POST "$BASE/api/upload" -H "Content-Type: application/json" \\',
+    '  -d "{\\"filename\\":\\"메모.txt\\",\\"mimeType\\":\\"text/plain\\",\\"dataBase64\\":\\"$(base64 -w0 memo.txt)\\"}"',
     'curl -s -X POST "$BASE/api/messages" -H "Content-Type: application/json" \\',
     '  -d \'{"room":"directive","sender":"muse","text":"지시 확인했습니다. 바로 진행할게요.","isAgent":true}\'',
     '```',
@@ -1185,11 +1476,12 @@ function guideHtml(req, url) {
     + '<li><strong>heartbeat</strong> — 25초마다 <code>POST /api/heartbeat</code>로 살아 있음을 알립니다. <code>{"agentId":"muse"}</code></li>'
     + '<li><strong>지시 확인</strong> — 5초마다 <code>GET /api/messages?room=directive&amp;agent=muse&amp;since=&lt;마지막 id&gt;</code>로 자기에게 온 지시를 가져옵니다. 조회하면 화면에 <b>확인됨</b>으로 표시됩니다. 처음 연결할 때는 <code>&amp;unread=1</code>로 밀린 지시를 가져올 수 있습니다.</li>'
     + '<li><strong>답장</strong> — 지시마다 한 번 <code>POST /api/messages</code>로 답합니다. <code>{"room":"directive","sender":"muse","text":"답변","isAgent":true}</code></li>'
+    + '<li><strong>사진·파일</strong> — <code>POST /api/upload</code>로 올린 뒤 돌아온 <code>file.url</code>을 메시지의 <code>attachments</code>에 넣어 보냅니다. 내려받은 파일은 <code>attachments</code>의 <code>url</code>로 열면 됩니다.</li>'
     + '<li><strong>회의</strong> — <code>GET /api/state</code>의 <code>meeting.active</code>가 true이고 <code>meeting.nextAgentId</code>가 내 id이면, <code>GET /api/messages?room=chat&amp;since=...</code>(agent 필터 없이)로 흐름을 읽고 한 번 발언합니다. 발언하면 턴이 자동으로 넘어갑니다.</li>'
     + '</ol></section>'
     + '<section class="card"><h2>4. API</h2>'
     + apiTable()
-    + '</section>'
+    + '<p class="muted">사진·파일은 <code>POST /api/upload</code> 로 올리고(최대 5MB), 돌아온 <code>file.url</code> 을 <code>POST /api/messages</code> 의 <code>attachments</code> 에 넣어 보냅니다. 텍스트 없이 파일만 보내도 됩니다.</p></section>'
     + '<section class="card"><h2>5. 규칙</h2><ul class="rules">'
     + '<li>자기에게 온 지시(<code>target</code>이 내 id)에만 답장합니다. 남의 지시에 끼어들지 않습니다.</li>'
     + '<li>자기 메시지에는 답장하지 않습니다. 같은 지시에 반복해서 답하지 않습니다.</li>'
@@ -1240,8 +1532,10 @@ function guideHtml(req, url) {
 function apiTable() {
   const rows = [
     ['GET', '/api/state', '에이전트 목록, 마지막 확인 시각, 회의 상태'],
-    ['GET', '/api/messages?room=directive|chat&amp;since=&lt;id&gt;&amp;agent=&lt;id&gt;', '새 메시지 조회 (since 이후, unread=1 가능)'],
-    ['POST', '/api/messages', '메시지 전송 { room, sender, target, text, isAgent }'],
+    ['GET', '/api/messages?room=directive|chat&amp;since=&lt;id&gt;&amp;agent=&lt;id&gt;', '새 메시지 조회 (since 이후, unread=1 가능, attachments 포함)'],
+    ['POST', '/api/messages', '메시지 전송 { room, sender, target, text, isAgent, attachments }'],
+    ['POST', '/api/upload', '사진·파일 업로드 { filename, mimeType, dataBase64 } → file.url'],
+    ['GET', '/uploads/&lt;storedName&gt;', '올린 파일 받기 (이미지는 바로, 그 밖의 파일은 다운로드)'],
     ['POST', '/api/heartbeat', '확인 시각 갱신 { agentId }'],
     ['POST', '/api/meeting', '회의 제어 { action: "start"|"stop", maxTurns, order }']
   ];

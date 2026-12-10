@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#ffffff">
   <title>AI 오피스</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=3">
+  <link rel="stylesheet" href="/styles.css?v=4">
 </head>
 <body>
   <div class="app">
@@ -55,7 +55,12 @@
         </div>
 
         <form class="composer" id="directiveForm" autocomplete="off">
+          <div class="composer-chips" id="directiveChips" hidden></div>
           <div class="composer-box">
+            <button type="button" class="attach-btn" id="directiveAttach" aria-label="사진 또는 파일 첨부" title="사진/파일 첨부">
+              <span aria-hidden="true">📎</span>
+            </button>
+            <input type="file" id="directiveFile" class="attach-input" multiple tabindex="-1" aria-hidden="true">
             <textarea id="directiveInput" rows="1" maxlength="4000" placeholder="에이전트에게 지시할 내용을 입력하세요" aria-label="지시 내용"></textarea>
             <button type="submit" class="send-btn" id="directiveSend" disabled>전송</button>
           </div>
@@ -104,7 +109,12 @@
         </div>
 
         <form class="composer" id="chatForm" autocomplete="off">
+          <div class="composer-chips" id="chatChips" hidden></div>
           <div class="composer-box">
+            <button type="button" class="attach-btn" id="chatAttach" aria-label="사진 또는 파일 첨부" title="사진/파일 첨부">
+              <span aria-hidden="true">📎</span>
+            </button>
+            <input type="file" id="chatFile" class="attach-input" multiple tabindex="-1" aria-hidden="true">
             <textarea id="chatInput" rows="1" maxlength="4000" placeholder="회의방에 진행자로 한마디 남기기" aria-label="회의방 메시지"></textarea>
             <button type="submit" class="send-btn" id="chatSend" disabled>전송</button>
           </div>
@@ -166,6 +176,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=4"></script>
 </body>
 </html>
