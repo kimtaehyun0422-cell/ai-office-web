@@ -1104,48 +1104,49 @@ main {
 
 /* ------------------------------ responsive ------------------------------ */
 
-@media (max-width: 620px) {
+@media (max-width: 760px) {
   .ghost-label { display: none; }
-  .ghost-btn { padding: 8px 10px; }
-  .server-pill { padding: 6px 8px; font-size: 10.5px; }
+  .ghost-btn { padding: 7px 9px; }
+  .server-pill { padding: 5px 8px; font-size: 10.5px; }
   .brand-text p { display: none; }
-  .brand-badge { width: 34px; height: 34px; border-radius: 10px; font-size: 13px; }
-  .brand-text h1 { font-size: 17px; }
-  .topbar { padding: 10px 14px; }
-  .tab { padding: 10px 8px; font-size: 13.5px; }
-  .room-head { padding: 10px 14px; }
-  .room-title h2 { font-size: 17px; }
-  .room-title p { display: none; }
-  .seen-badge { font-size: 10.5px; padding: 5px 8px; }
-  .chat { padding: 12px 12px 14px; min-height: 220px; }
+  .brand-badge { width: 32px; height: 32px; border-radius: 9px; font-size: 12px; }
+  .brand-text h1 { font-size: 16px; }
+  .topbar { padding: 8px 12px; }
+  .tab { padding: 9px 8px; font-size: 13px; }
+  .room-head { display: none; }
+  .chat { padding: 10px 12px 12px; min-height: 260px; }
   .msg .body { max-width: 84%; }
   .msg.user .body { max-width: 86%; }
-  .agent-strip { padding: 7px 12px; gap: 8px; }
-  .agent-card { flex: 1 1 140px; min-width: 140px; padding: 7px 9px; gap: 7px; }
-  .agent-card .avatar { width: 28px; height: 28px; border-radius: 9px; font-size: 14px; }
-  .agent-meta b { font-size: 12.5px; }
-  .agent-meta small { font-size: 10px; }
+  .agent-strip { padding: 6px 10px; gap: 6px; }
+  .agent-card { flex: 1 1 130px; min-width: 130px; padding: 5px 8px; gap: 6px; border-radius: 12px; }
+  .agent-card .avatar { width: 24px; height: 24px; border-radius: 8px; font-size: 13px; }
+  .agent-meta b { font-size: 12px; }
+  .agent-meta small { display: none; }
   .state-pill { font-size: 9.5px; padding: 2px 6px; }
   .agent-seen { display: none; }
   .hints { display: none; }
-  .composer { padding: 8px 12px calc(10px + env(safe-area-inset-bottom)); }
-  .composer textarea { font-size: 16px; }
-  .composer-note { display: none; }
+  .composer { padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); }
+  .composer-box { padding: 6px 8px 6px 12px; }
+  .composer textarea { font-size: 15px; }
+  .composer-foot { display: none; }
   .meeting-bar {
-    margin: 8px 12px 0;
-    padding: 8px 12px;
+    margin: 6px 10px 0;
+    padding: 6px 10px;
+    border-radius: 12px;
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
   }
-  .meeting-main { gap: 6px; }
+  .meeting-main { gap: 6px; min-width: 0; }
+  .meeting-state { font-size: 12px; white-space: nowrap; }
+  .meeting-progress { font-size: 10px; padding: 2px 6px; }
   .meeting-next { display: none; }
-  .meeting-controls { margin-top: 0; gap: 6px; }
-  .turn-select { font-size: 11.5px; }
-  .turn-select select { padding: 4px 6px; font-size: 12px; }
-  .primary-btn { padding: 6px 11px; font-size: 12.5px; }
+  .meeting-controls { margin-top: 0; gap: 5px; flex-shrink: 0; }
+  .turn-select { font-size: 11px; }
+  .turn-select select { padding: 3px 5px; font-size: 11.5px; }
+  .primary-btn { padding: 5px 10px; font-size: 12px; }
   .dialog-head { padding: 18px 16px 12px; }
   .dialog-body { padding: 14px 16px 20px; }
   .agent-fields { grid-template-columns: 1fr 1fr; }
