@@ -1,0 +1,15 @@
+{
+  "name": "ai-office-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "비서실 지시와 에이전트 회의방이 있는 AI 오피스 웹 앱 (의존성 없는 순수 Node.js)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "demo": "node server.js --demo",
+    "test": "node test/smoke-test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

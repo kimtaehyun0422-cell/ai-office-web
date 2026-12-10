@@ -1,0 +1,1434 @@
+#!/usr/bin/env node
+'use strict';
+
+/*
+ * AI 오피스 - 의존성 없는 순수 Node.js 서버
+ * ------------------------------------------------------------
+ * 실행: node server.js
+ * 포트: PORT 환경변수 (기본 3000)
+ * 데이터: data/store.json
+ *
+ * 외부 패키지 없이 http, fs, path 만 사용합니다.
+ */
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = __dirname;
+const PUBLIC_DIR = path.join(ROOT, 'public');
+const DATA_DIR = process.env.OFFICE_DATA ? path.resolve(process.env.OFFICE_DATA) : path.join(ROOT, 'data');
+const STORE_FILE = path.join(DATA_DIR, 'store.json');
+
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
+const OFFICE_KEY = String(process.env.OFFICE_KEY || '').trim();
+const OFFICE_TZ = process.env.OFFICE_TZ || 'Asia/Seoul';
+const DEMO = process.argv.includes('--demo') || String(process.env.DEMO || '') === '1';
+
+const MAX_TEXT = 4000;
+const MAX_MESSAGES = 2000;
+const MAX_AGENTS = 5;
+const DEFAULT_HEARTBEAT = 25;
+const DEFAULT_DURATION_MIN = 10;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.woff2': 'font/woff2'
+};
+
+/* ----------------------------- 시간 도우미 ----------------------------- */
+
+const timeFmt = new Intl.DateTimeFormat('en-GB', {
+  timeZone: OFFICE_TZ, hour12: false,
+  hour: '2-digit', minute: '2-digit', second: '2-digit'
+});
+const dateFmt = new Intl.DateTimeFormat('ko-KR', {
+  timeZone: OFFICE_TZ, year: 'numeric', month: 'long', day: 'numeric', weekday: 'long'
+});
+
+function nowIso() { return new Date().toISOString(); }
+function nowMs() { return Date.now(); }
+
+function timeLabel(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return timeFmt.format(d);
+}
+
+function dateLabel(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return dateFmt.format(d);
+}
+
+function agoSec(iso) {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return null;
+  return Math.max(0, Math.round((nowMs() - t) / 1000));
+}
+
+/* ------------------------------- 저장소 ------------------------------- */
+
+function defaultStore() {
+  return {
+    version: 1,
+    createdAt: nowIso(),
+    settings: { title: 'AI 오피스', pollSeconds: DEFAULT_HEARTBEAT },
+    agents: [
+      {
+        id: 'muse', name: '메타 뮤즈', role: 'Meta Muse', subtitle: '아이디어 · 기획',
+        emoji: '🎧', color: '#7c5cf0', heartbeatSec: DEFAULT_HEARTBEAT, lastSeen: null
+      },
+      {
+        id: 'pickle', name: '피클AI', role: 'Pickle AI', subtitle: '실행 · 정리',
+        emoji: '🥒', color: '#2f9e5f', heartbeatSec: DEFAULT_HEARTBEAT, lastSeen: null
+      }
+    ],
+    messages: [],
+    meeting: {
+      active: false, maxTurns: 4, turnCount: 0,
+      order: ['muse', 'pickle'], nextAgentId: null,
+      startedAt: null, endedAt: null, durationMinutes: DEFAULT_DURATION_MIN
+    },
+    seq: 0
+  };
+}
+
+function ensureDataDir() {
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (_) { /* ignore */ }
+}
+
+function migrate(s) {
+  const base = defaultStore();
+  if (!s || typeof s !== 'object') return base;
+
+  s.version = s.version || 1;
+  s.settings = Object.assign({}, base.settings, s.settings || {});
+  s.settings.pollSeconds = clampInt(s.settings.pollSeconds, 5, 600, DEFAULT_HEARTBEAT);
+
+  if (!Array.isArray(s.agents) || s.agents.length === 0) s.agents = base.agents;
+  s.agents = s.agents.slice(0, MAX_AGENTS).map((a, i) => {
+    const seed = base.agents[i] || base.agents[0];
+    return {
+      id: String(a.id || seed.id || ('agent' + (i + 1))),
+      name: String(a.name || seed.name || ('에이전트 ' + (i + 1))).slice(0, 40),
+      role: String(a.role || seed.role || 'AI 에이전트').slice(0, 60),
+      subtitle: String(a.subtitle || a.role || seed.subtitle || '').slice(0, 60),
+      emoji: String(a.emoji || seed.emoji || '🤖').slice(0, 8),
+      color: /^#[0-9a-fA-F]{6}$/.test(String(a.color || '')) ? a.color : (seed.color || '#7c5cf0'),
+      heartbeatSec: clampInt(a.heartbeatSec, 5, 3600, DEFAULT_HEARTBEAT),
+      lastSeen: a.lastSeen || null
+    };
+  });
+
+  // 에이전트 id 중복 정리
+  const seenIds = new Set();
+  for (const a of s.agents) {
+    let id = a.id;
+    let n = 2;
+    while (seenIds.has(id)) { id = a.id + n; n += 1; }
+    a.id = id;
+    seenIds.add(id);
+  }
+
+  if (!Array.isArray(s.messages)) s.messages = [];
+  s.messages = s.messages
+    .filter((m) => m && typeof m === 'object' && typeof m.text === 'string')
+    .map((m) => ({
+      id: Number(m.id) || 0,
+      room: m.room === 'chat' ? 'chat' : 'directive',
+      sender: String(m.sender || (m.isAgent ? 'agent' : 'user')),
+      senderName: String(m.senderName || ''),
+      target: m.target ? String(m.target) : null,
+      text: String(m.text).slice(0, MAX_TEXT),
+      isAgent: !!m.isAgent,
+      system: !!m.system,
+      createdAt: m.createdAt || nowIso(),
+      read: !!m.read,
+      readAt: m.readAt || null
+    }))
+    .slice(-MAX_MESSAGES);
+
+  const maxId = s.messages.reduce((m, x) => Math.max(m, x.id), 0);
+  s.seq = Math.max(Number(s.seq) || 0, maxId);
+
+  s.meeting = Object.assign({}, base.meeting, s.meeting || {});
+  s.meeting.maxTurns = clampInt(s.meeting.maxTurns, 1, 30, 4);
+  s.meeting.turnCount = clampInt(s.meeting.turnCount, 0, 9999, 0);
+  s.meeting.durationMinutes = clampInt(s.meeting.durationMinutes, 1, 240, DEFAULT_DURATION_MIN);
+  if (!Array.isArray(s.meeting.order) || s.meeting.order.length === 0) {
+    s.meeting.order = s.agents.map((a) => a.id);
+  }
+  s.meeting.order = s.meeting.order.filter((id) => s.agents.some((a) => a.id === id));
+  if (s.meeting.order.length === 0) s.meeting.order = s.agents.map((a) => a.id);
+  if (s.meeting.active && !s.meeting.nextAgentId) {
+    s.meeting.nextAgentId = s.meeting.order[s.meeting.turnCount % s.meeting.order.length];
+  }
+  if (!s.meeting.active) s.meeting.nextAgentId = null;
+
+  return s;
+}
+
+function loadStore() {
+  ensureDataDir();
+  try {
+    const raw = fs.readFileSync(STORE_FILE, 'utf8');
+    return migrate(JSON.parse(raw));
+  } catch (err) {
+    if (err.code !== 'ENOENT') {
+      const backup = STORE_FILE + '.broken-' + Date.now() + '.json';
+      try { fs.copyFileSync(STORE_FILE, backup); } catch (_) { /* ignore */ }
+      console.warn('[AI 오피스] store.json 을 읽지 못해 새로 시작합니다:', err.message);
+      console.warn('[AI 오피스] 기존 파일 백업:', backup);
+    }
+    const fresh = defaultStore();
+    saveStore(fresh);
+    return fresh;
+  }
+}
+
+function saveStore(store) {
+  ensureDataDir();
+  const tmp = STORE_FILE + '.tmp';
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(store, null, 2), 'utf8');
+    try {
+      fs.renameSync(tmp, STORE_FILE);
+    } catch (renameErr) {
+      // Windows에서 대상 파일이 잠겨 있으면 한 번 더 시도
+      try { fs.rmSync(STORE_FILE, { force: true }); } catch (_) { /* ignore */ }
+      fs.renameSync(tmp, STORE_FILE);
+    }
+  } catch (err) {
+    console.error('[AI 오피스] 저장 실패:', err.message);
+  }
+}
+
+let store = loadStore();
+
+/* ------------------------------ 공통 도우미 ------------------------------ */
+
+function clampInt(value, min, max, fallback) {
+  if (value === null || value === undefined || value === '') return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+function findAgent(key) {
+  if (key === undefined || key === null || key === '') return null;
+  const k = String(key).trim();
+  if (!k) return null;
+  return store.agents.find((a) => a.id === k)
+    || store.agents.find((a) => a.name === k)
+    || store.agents.find((a) => a.role && a.role.toLowerCase() === k.toLowerCase())
+    || null;
+}
+
+function agentName(id) {
+  if (id === 'user') return '나';
+  if (id === 'system') return '시스템';
+  const a = store.agents.find((x) => x.id === id);
+  return a ? a.name : id;
+}
+
+function isOnline(agent, atMs) {
+  if (!agent.lastSeen) return false;
+  const t = Date.parse(agent.lastSeen);
+  if (Number.isNaN(t)) return false;
+  const ttl = Math.max((agent.heartbeatSec || DEFAULT_HEARTBEAT) * 2 + 15, 45) * 1000;
+  return (atMs - t) < ttl;
+}
+
+function agentView(agent, atMs) {
+  const online = isOnline(agent, atMs);
+  return {
+    id: agent.id,
+    name: agent.name,
+    role: agent.role,
+    subtitle: agent.subtitle || agent.role,
+    emoji: agent.emoji || '🤖',
+    color: agent.color,
+    heartbeatSec: agent.heartbeatSec,
+    lastSeen: agent.lastSeen,
+    lastSeenTime: timeLabel(agent.lastSeen),
+    lastSeenAgoSec: agoSec(agent.lastSeen),
+    online,
+    status: online ? '연결됨' : (agent.lastSeen ? '오프라인' : '대기 중')
+  };
+}
+
+function messageView(m) {
+  return {
+    id: m.id,
+    room: m.room,
+    sender: m.sender,
+    senderName: m.senderName || agentName(m.sender),
+    target: m.target,
+    targetName: m.target ? agentName(m.target) : null,
+    text: m.text,
+    isAgent: !!m.isAgent,
+    system: !!m.system,
+    createdAt: m.createdAt,
+    time: timeLabel(m.createdAt),
+    dateLabel: dateLabel(m.createdAt),
+    read: !!m.read,
+    readAt: m.readAt,
+    readTime: timeLabel(m.readAt)
+  };
+}
+
+function meetingEndsAt(meeting) {
+  if (!meeting.startedAt) return null;
+  const t = Date.parse(meeting.startedAt);
+  if (Number.isNaN(t)) return null;
+  return new Date(t + meeting.durationMinutes * 60000).toISOString();
+}
+
+function meetingView() {
+  const mt = store.meeting;
+  const next = mt.active ? store.agents.find((a) => a.id === mt.nextAgentId) : null;
+  return {
+    active: !!mt.active,
+    maxTurns: mt.maxTurns,
+    turnCount: mt.turnCount,
+    remainingTurns: Math.max(0, mt.maxTurns - mt.turnCount),
+    order: mt.order.slice(),
+    orderNames: mt.order.map(agentName),
+    nextAgentId: mt.active ? mt.nextAgentId : null,
+    nextAgentName: next ? next.name : null,
+    startedAt: mt.startedAt,
+    endsAt: meetingEndsAt(mt),
+    endedAt: mt.endedAt,
+    durationMinutes: mt.durationMinutes,
+    elapsedSec: mt.startedAt ? Math.max(0, Math.round((nowMs() - Date.parse(mt.startedAt)) / 1000)) : 0
+  };
+}
+
+function addMessage(fields) {
+  const m = {
+    id: ++store.seq,
+    room: fields.room,
+    sender: fields.sender,
+    senderName: fields.senderName || agentName(fields.sender),
+    target: fields.target || null,
+    text: String(fields.text || '').slice(0, MAX_TEXT),
+    isAgent: !!fields.isAgent,
+    system: !!fields.system,
+    createdAt: nowIso(),
+    read: false,
+    readAt: null
+  };
+  store.messages.push(m);
+  if (store.messages.length > MAX_MESSAGES) {
+    store.messages.splice(0, store.messages.length - MAX_MESSAGES);
+  }
+  return m;
+}
+
+function markDirectiveRead(agentId, onlyIds) {
+  let count = 0;
+  const at = nowIso();
+  for (const m of store.messages) {
+    if (onlyIds && !onlyIds.has(m.id)) continue;
+    if (m.room === 'directive' && !m.isAgent && !m.system && !m.read && m.target === agentId) {
+      m.read = true;
+      m.readAt = at;
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function pendingDirectives(agentId) {
+  return store.messages.filter((m) => m.room === 'directive' && !m.isAgent && !m.system && !m.read && m.target === agentId);
+}
+
+function finishMeeting(reason) {
+  const mt = store.meeting;
+  if (!mt.active) return false;
+  mt.active = false;
+  mt.endedAt = nowIso();
+  mt.nextAgentId = null;
+  addMessage({
+    room: 'chat', sender: 'system', senderName: '시스템',
+    text: reason, isAgent: false, system: true, target: null
+  });
+  return true;
+}
+
+function normalize() {
+  let changed = false;
+  const mt = store.meeting;
+  if (mt.active) {
+    const ends = meetingEndsAt(mt);
+    if (ends && Date.parse(ends) <= nowMs()) {
+      finishMeeting('회의 시간(' + mt.durationMinutes + '분)이 되어 회의가 자동 종료되었습니다.');
+      changed = true;
+    }
+  }
+  // 삭제된 에이전트가 회의 순서에 남아 있으면 정리
+  const before = mt.order.length;
+  mt.order = mt.order.filter((id) => store.agents.some((a) => a.id === id));
+  if (mt.order.length !== before) {
+    if (mt.active && mt.nextAgentId && !mt.order.includes(mt.nextAgentId)) {
+      mt.nextAgentId = mt.order[mt.turnCount % Math.max(1, mt.order.length)] || null;
+    }
+    changed = true;
+  }
+  if (changed) saveStore(store);
+}
+
+function roomSummary(room) {
+  const list = store.messages.filter((m) => m.room === room);
+  return { count: list.length, lastId: list.length ? list[list.length - 1].id : 0 };
+}
+
+function publicState() {
+  normalize();
+  const at = nowMs();
+  return {
+    ok: true,
+    now: nowIso(),
+    office: {
+      title: store.settings.title || 'AI 오피스',
+      pollSeconds: store.settings.pollSeconds,
+      timeZone: OFFICE_TZ,
+      demo: DEMO,
+      keyRequired: !!OFFICE_KEY
+    },
+    agents: store.agents.map((a) => agentView(a, at)),
+    meeting: meetingView(),
+    counts: {
+      directive: store.messages.filter((m) => m.room === 'directive').length,
+      chat: store.messages.filter((m) => m.room === 'chat').length
+    },
+    rooms: {
+      directive: roomSummary('directive'),
+      chat: roomSummary('chat')
+    }
+  };
+}
+
+/* ------------------------------- HTTP 도우미 ------------------------------- */
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data, null, 2);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+
+function sendHtml(res, status, html) {
+  const body = Buffer.from(html, 'utf8');
+  res.writeHead(status, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+
+function sendText(res, status, text) {
+  const body = Buffer.from(text, 'utf8');
+  res.writeHead(status, {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+
+function fail(res, status, code, message, extra) {
+  sendJson(res, status, Object.assign({ ok: false, error: { code, message } }, extra || {}));
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > 256 * 1024) {
+        const err = new Error('요청 본문이 너무 큽니다.');
+        err.status = 413;
+        err.code = 'PAYLOAD_TOO_LARGE';
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!chunks.length) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch (_) {
+        const err = new Error('JSON 형식이 올바르지 않습니다.');
+        err.status = 400;
+        err.code = 'INVALID_JSON';
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function parseCookies(header) {
+  const out = {};
+  if (!header) return out;
+  for (const part of String(header).split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+function hasKey(req, url) {
+  if (!OFFICE_KEY) return true;
+  const given = url.searchParams.get('key')
+    || req.headers['x-office-key']
+    || parseCookies(req.headers.cookie).office_key;
+  return given === OFFICE_KEY;
+}
+
+function baseUrl(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim()
+    || (req.socket.encrypted ? 'https' : 'http');
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || ('localhost:' + PORT)).split(',')[0].trim();
+  return proto + '://' + host;
+}
+
+function esc(value) {
+  return String(value === undefined || value === null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function keySuffix(url) {
+  const key = url.searchParams.get('key');
+  return key ? ('?key=' + encodeURIComponent(key)) : '';
+}
+
+function isLocalBase(base) {
+  return /localhost|127\.0\.0\.1|\[::1\]/.test(base);
+}
+
+/* -------------------------------- 라우터 -------------------------------- */
+
+const server = http.createServer((req, res) => {
+  handle(req, res).catch((err) => {
+    console.error('[AI 오피스] 처리 오류:', err);
+    if (!res.headersSent) {
+      fail(res, err.status || 500, err.code || 'SERVER_ERROR', err.status ? err.message : '서버에서 오류가 발생했습니다.');
+    } else {
+      try { res.end(); } catch (_) { /* ignore */ }
+    }
+  });
+});
+
+async function handle(req, res) {
+  const url = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
+  const pathname = decodeURIComponent(url.pathname);
+  const method = req.method || 'GET';
+
+  if (!hasKey(req, url)) {
+    if (pathname.startsWith('/api/')) {
+      return fail(res, 401, 'UNAUTHORIZED', '접속 키가 필요합니다. 주소 끝에 ?key=... 를 붙여 주세요.');
+    }
+    return sendHtml(res, 401, keyGateHtml());
+  }
+
+  // 올바른 키로 들어왔으면 쿠키로 기억해 새로고침해도 유지
+  if (OFFICE_KEY && url.searchParams.get('key') === OFFICE_KEY) {
+    res.setHeader('Set-Cookie', 'office_key=' + encodeURIComponent(OFFICE_KEY) + '; Path=/; Max-Age=2592000; SameSite=Lax; HttpOnly');
+  }
+
+  if (method === 'OPTIONS') {
+    res.writeHead(204, { 'Allow': 'GET, HEAD, POST, PUT, DELETE, OPTIONS' });
+    return res.end();
+  }
+
+  if (pathname === '/api/state') {
+    if (method !== 'GET' && method !== 'HEAD') return fail(res, 405, 'METHOD_NOT_ALLOWED', 'GET 만 사용할 수 있습니다.');
+    return sendJson(res, 200, publicState());
+  }
+
+  if (pathname === '/api/messages' && (method === 'GET' || method === 'HEAD')) {
+    return getMessages(req, res, url);
+  }
+
+  if (pathname === '/api/messages' && method === 'POST') {
+    return postMessage(req, res);
+  }
+
+  if (pathname === '/api/messages' && method === 'DELETE') {
+    const room = String(url.searchParams.get('room') || '');
+    if (!['directive', 'chat'].includes(room)) {
+      return fail(res, 400, 'UNKNOWN_ROOM', 'room 은 directive 또는 chat 이어야 합니다.');
+    }
+    const before = store.messages.length;
+    store.messages = store.messages.filter((m) => m.room !== room);
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, room, deleted: before - store.messages.length });
+  }
+
+  if (pathname === '/api/heartbeat' && method === 'POST') {
+    return postHeartbeat(req, res);
+  }
+
+  if (pathname === '/api/agents' && method === 'POST') {
+    return addAgent(req, res);
+  }
+
+  if (pathname === '/api/agents' && (method === 'PUT' || method === 'PATCH')) {
+    return updateAgent(req, res);
+  }
+
+  if (pathname === '/api/agents' && method === 'DELETE') {
+    return deleteAgent(req, res, url);
+  }
+
+  if (pathname === '/api/meeting' && method === 'POST') {
+    return postMeeting(req, res);
+  }
+
+  if (pathname === '/agent-guide') {
+    return serveGuide(req, res, url);
+  }
+
+  if (pathname === '/agent-guide.json') {
+    return sendJson(res, 200, guideJson(req, url));
+  }
+
+  if (pathname === '/agent-guide.md' || pathname === '/agent-guide.txt') {
+    return sendText(res, 200, guideMarkdown(req, url));
+  }
+
+  if (pathname === '/health') {
+    return sendJson(res, 200, { ok: true, uptimeSec: Math.round(process.uptime()), now: nowIso() });
+  }
+
+  if (pathname.startsWith('/api/')) {
+    return fail(res, 404, 'NOT_FOUND', '없는 API 주소입니다. /agent-guide 에서 사용 가능한 주소를 확인하세요.');
+  }
+
+  if (method === 'GET' || method === 'HEAD') {
+    return serveStatic(req, res, pathname);
+  }
+
+  return fail(res, 405, 'METHOD_NOT_ALLOWED', '지원하지 않는 메서드입니다.');
+}
+
+/* ------------------------------- API 구현 ------------------------------- */
+
+function getMessages(req, res, url) {
+  normalize();
+  const room = String(url.searchParams.get('room') || 'directive');
+  if (!['directive', 'chat'].includes(room)) {
+    return fail(res, 400, 'UNKNOWN_ROOM', 'room 은 directive 또는 chat 이어야 합니다. 예: /api/messages?room=directive');
+  }
+
+  const agentParam = url.searchParams.get('agent');
+  let agent = null;
+  if (agentParam) {
+    agent = findAgent(agentParam);
+    if (!agent) {
+      return fail(res, 404, 'UNKNOWN_AGENT', '해당 id의 에이전트가 없습니다. GET /api/state 로 목록을 확인하세요.', {
+        agents: store.agents.map((a) => ({ id: a.id, name: a.name }))
+      });
+    }
+  }
+
+  let list = store.messages.filter((m) => m.room === room);
+
+  if (agent && room === 'directive') {
+    list = list.filter((m) => m.target === agent.id || m.sender === agent.id);
+  } else if (agent) {
+    list = list.filter((m) => m.sender === agent.id);
+  }
+
+  const unreadOnly = ['1', 'true', 'yes'].includes(String(url.searchParams.get('unread') || '').toLowerCase());
+  if (unreadOnly) {
+    if (!agent || room !== 'directive') {
+      return fail(res, 400, 'UNREAD_REQUIRES_AGENT', 'unread=1 은 directive 방에서 agent 와 함께 사용해 주세요.');
+    }
+    list = list.filter((m) => !m.isAgent && !m.system && m.target === agent.id && !m.read);
+  }
+
+  const sinceRaw = url.searchParams.get('since');
+  const limit = clampInt(url.searchParams.get('limit'), 1, 500, 200);
+  let since = null;
+  let filtered = list;
+
+  if (sinceRaw !== null && sinceRaw !== '') {
+    if (/^\d+$/.test(sinceRaw)) {
+      since = Number(sinceRaw);
+      filtered = list.filter((m) => m.id > since);
+    } else {
+      const t = Date.parse(sinceRaw);
+      if (Number.isNaN(t)) {
+        return fail(res, 400, 'INVALID_SINCE', 'since 는 메시지 id(숫자) 또는 ISO 시간이어야 합니다.');
+      }
+      since = sinceRaw;
+      filtered = list.filter((m) => Date.parse(m.createdAt) > t);
+    }
+    filtered = filtered.slice(0, limit);
+  } else {
+    filtered = list.slice(-limit);
+  }
+
+  // 에이전트가 자기 지시를 실제로 조회하면 '확인됨' 처리 (이번에 돌려준 메시지만)
+  if (agent && room === 'directive') {
+    const returnedIds = new Set(filtered.map((m) => m.id));
+    const marked = markDirectiveRead(agent.id, returnedIds);
+    if (marked > 0) {
+      saveStore(store);
+    }
+  }
+
+  const roomLast = list.length ? list[list.length - 1].id : 0;
+  const lastId = filtered.length ? filtered[filtered.length - 1].id : (since && typeof since === 'number' ? since : 0);
+
+  return sendJson(res, 200, {
+    ok: true,
+    room,
+    agent: agent ? { id: agent.id, name: agent.name } : null,
+    since,
+    count: filtered.length,
+    lastId,
+    roomLastId: roomLast,
+    hasMore: roomLast > lastId,
+    messages: filtered.map(messageView),
+    meeting: meetingView(),
+    now: nowIso()
+  });
+}
+
+async function postMessage(req, res) {
+  normalize();
+  const body = await readJsonBody(req);
+  const room = String(body.room || 'directive');
+  if (!['directive', 'chat'].includes(room)) {
+    return fail(res, 400, 'UNKNOWN_ROOM', 'room 은 directive 또는 chat 이어야 합니다.');
+  }
+
+  const rawText = typeof body.text === 'string' ? body.text : '';
+  const text = rawText.replace(/\r\n/g, '\n').trim();
+  if (!text) return fail(res, 400, 'EMPTY_TEXT', 'text 를 입력해 주세요.');
+  if (Array.from(text).length > MAX_TEXT) {
+    return fail(res, 400, 'TEXT_TOO_LONG', '메시지는 ' + MAX_TEXT + '자까지 보낼 수 있습니다.');
+  }
+
+  const isAgent = body.isAgent === true || body.isAgent === 'true';
+  let senderId;
+  let senderName;
+  let target = null;
+
+  if (isAgent) {
+    const agent = findAgent(body.sender);
+    if (!agent) {
+      return fail(res, 400, 'UNKNOWN_SENDER', 'sender 에 에이전트 id를 넣어 주세요.', {
+        agents: store.agents.map((a) => ({ id: a.id, name: a.name }))
+      });
+    }
+    senderId = agent.id;
+    senderName = agent.name;
+    agent.lastSeen = nowIso();
+
+    if (room === 'directive') {
+      target = 'user';
+    } else {
+      target = null;
+      const mt = store.meeting;
+      if (mt.active && mt.nextAgentId !== agent.id) {
+        const expected = store.agents.find((a) => a.id === mt.nextAgentId);
+        return fail(res, 409, 'OUT_OF_TURN',
+          '지금은 ' + (expected ? expected.name : '다른 에이전트') + ' 차례입니다. 회의 순서를 확인하세요.', {
+            expectedAgentId: mt.nextAgentId,
+            expectedAgentName: expected ? expected.name : null,
+            meeting: meetingView()
+          });
+      }
+    }
+  } else {
+    senderId = 'user';
+    senderName = '나';
+    if (room === 'directive') {
+      const agent = findAgent(body.target) || (store.agents.length === 1 ? store.agents[0] : null);
+      if (!agent) {
+        return fail(res, 400, 'UNKNOWN_TARGET', '지시를 받을 에이전트(target)를 지정해 주세요.', {
+          agents: store.agents.map((a) => ({ id: a.id, name: a.name }))
+        });
+      }
+      target = agent.id;
+    }
+  }
+
+  const msg = addMessage({ room, sender: senderId, senderName, target, text, isAgent });
+
+  let readMarked = 0;
+  if (isAgent && room === 'directive') {
+    readMarked = markDirectiveRead(senderId);
+  }
+
+  let meetingEnded = false;
+  let nextAgentId = null;
+  if (room === 'chat' && isAgent && store.meeting.active) {
+    const mt = store.meeting;
+    mt.turnCount += 1;
+    if (mt.turnCount >= mt.maxTurns) {
+      finishMeeting('최대 ' + mt.maxTurns + '턴을 마쳐 회의가 자동 종료되었습니다.');
+      meetingEnded = true;
+    } else {
+      mt.nextAgentId = mt.order[mt.turnCount % mt.order.length];
+      nextAgentId = mt.nextAgentId;
+    }
+  }
+
+  saveStore(store);
+
+  const agent = store.agents.find((a) => a.id === senderId);
+  return sendJson(res, 200, {
+    ok: true,
+    message: messageView(msg),
+    readMarked,
+    meetingEnded,
+    meeting: meetingView(),
+    nextAgentId,
+    nextAgentName: nextAgentId ? agentName(nextAgentId) : null,
+    agent: agent ? agentView(agent, nowMs()) : null
+  });
+}
+
+async function postHeartbeat(req, res) {
+  normalize();
+  const body = await readJsonBody(req);
+  const agent = findAgent(body.agentId || body.agent || body.id);
+  if (!agent) {
+    return fail(res, 404, 'UNKNOWN_AGENT', 'agentId 에 에이전트 id를 넣어 주세요.', {
+      agents: store.agents.map((a) => ({ id: a.id, name: a.name }))
+    });
+  }
+  agent.lastSeen = nowIso();
+  saveStore(store);
+  return sendJson(res, 200, {
+    ok: true,
+    agent: agentView(agent, nowMs()),
+    now: nowIso(),
+    serverTime: timeLabel(nowIso()),
+    pendingDirectives: pendingDirectives(agent.id).length,
+    meeting: meetingView()
+  });
+}
+
+async function updateAgent(req, res) {
+  const body = await readJsonBody(req);
+  const agent = findAgent(body.id || body.agentId);
+  if (!agent) return fail(res, 404, 'UNKNOWN_AGENT', '수정할 에이전트를 찾을 수 없습니다.');
+
+  if (body.name !== undefined) {
+    const name = String(body.name).trim();
+    if (!name || name.length > 40) return fail(res, 400, 'INVALID_NAME', '이름은 1~40자로 입력해 주세요.');
+    if (store.agents.some((a) => a.id !== agent.id && a.name === name)) {
+      return fail(res, 409, 'DUPLICATE_NAME', '같은 이름의 에이전트가 이미 있습니다.');
+    }
+    agent.name = name;
+  }
+  if (body.role !== undefined) {
+    const role = String(body.role).trim();
+    if (!role || role.length > 60) return fail(res, 400, 'INVALID_ROLE', '역할은 1~60자로 입력해 주세요.');
+    agent.role = role;
+  }
+  if (body.subtitle !== undefined) agent.subtitle = String(body.subtitle).trim().slice(0, 60);
+  if (body.emoji !== undefined) agent.emoji = String(body.emoji).trim().slice(0, 8) || '🤖';
+  if (body.color !== undefined && /^#[0-9a-fA-F]{6}$/.test(String(body.color))) agent.color = body.color;
+  if (body.heartbeatSec !== undefined) {
+    agent.heartbeatSec = clampInt(body.heartbeatSec, 5, 3600, agent.heartbeatSec);
+  }
+  saveStore(store);
+  return sendJson(res, 200, { ok: true, agent: agentView(agent, nowMs()) });
+}
+
+async function addAgent(req, res) {
+  const body = await readJsonBody(req);
+  if (store.agents.length >= MAX_AGENTS) {
+    return fail(res, 400, 'AGENT_LIMIT', '에이전트는 최대 ' + MAX_AGENTS + '명까지 등록할 수 있습니다.');
+  }
+  const name = String(body.name || '').trim();
+  if (!name || name.length > 40) return fail(res, 400, 'INVALID_NAME', '이름은 1~40자로 입력해 주세요.');
+  if (store.agents.some((a) => a.name === name)) return fail(res, 409, 'DUPLICATE_NAME', '같은 이름의 에이전트가 이미 있습니다.');
+
+  const role = String(body.role || 'AI 에이전트').trim().slice(0, 60) || 'AI 에이전트';
+  const color = /^#[0-9a-fA-F]{6}$/.test(String(body.color || '')) ? body.color : '#4b6bfb';
+  let base = 'agent';
+  let id = base;
+  let n = 2;
+  while (store.agents.some((a) => a.id === id)) { id = base + n; n += 1; }
+
+  const agent = {
+    id,
+    name,
+    role,
+    subtitle: String(body.subtitle || role).slice(0, 60),
+    emoji: String(body.emoji || '🤖').slice(0, 8),
+    color,
+    heartbeatSec: clampInt(body.heartbeatSec, 5, 3600, DEFAULT_HEARTBEAT),
+    lastSeen: null
+  };
+  store.agents.push(agent);
+  store.meeting.order.push(agent.id);
+  saveStore(store);
+  return sendJson(res, 200, { ok: true, agent: agentView(agent, nowMs()) });
+}
+
+function deleteAgent(req, res, url) {
+  const agent = findAgent(url.searchParams.get('id'));
+  if (!agent) return fail(res, 404, 'UNKNOWN_AGENT', '삭제할 에이전트를 찾을 수 없습니다.');
+  if (store.agents.length <= 1) return fail(res, 400, 'LAST_AGENT', '에이전트는 최소 1명이 필요합니다.');
+
+  store.agents = store.agents.filter((a) => a.id !== agent.id);
+  store.meeting.order = store.meeting.order.filter((id) => id !== agent.id);
+  if (store.meeting.order.length === 0) store.meeting.order = store.agents.map((a) => a.id);
+  if (store.meeting.active && store.meeting.nextAgentId === agent.id) {
+    store.meeting.nextAgentId = store.meeting.order[store.meeting.turnCount % store.meeting.order.length];
+  }
+  saveStore(store);
+  return sendJson(res, 200, { ok: true, deleted: agent.id });
+}
+
+async function postMeeting(req, res) {
+  normalize();
+  const body = await readJsonBody(req);
+  const action = String(body.action || 'start');
+
+  if (action === 'start') {
+    if (store.meeting.active) {
+      return fail(res, 409, 'MEETING_ALREADY_ACTIVE', '이미 회의가 진행 중입니다.', { meeting: meetingView() });
+    }
+    const maxTurns = clampInt(body.maxTurns, 1, 30, store.meeting.maxTurns || 4);
+    const durationMinutes = clampInt(body.durationMinutes, 1, 240, store.meeting.durationMinutes || DEFAULT_DURATION_MIN);
+    let order = Array.isArray(body.order) ? body.order.map((x) => findAgent(x)).filter(Boolean).map((a) => a.id) : null;
+    order = order && order.length >= 2 ? order : store.agents.map((a) => a.id);
+    order = Array.from(new Set(order));
+    if (order.length < 2) {
+      return fail(res, 400, 'NOT_ENOUGH_AGENTS', '회의에는 에이전트가 2명 이상 필요합니다.');
+    }
+    const mt = store.meeting;
+    mt.active = true;
+    mt.maxTurns = maxTurns;
+    mt.turnCount = 0;
+    mt.order = order;
+    mt.nextAgentId = order[0];
+    mt.startedAt = nowIso();
+    mt.endedAt = null;
+    mt.durationMinutes = durationMinutes;
+    addMessage({
+      room: 'chat', sender: 'system', senderName: '시스템',
+      text: '회의를 시작합니다. 최대 ' + maxTurns + '턴 · 순서 ' + order.map(agentName).join(' → ')
+        + ' · ' + durationMinutes + '분 후 자동 종료',
+      isAgent: false, system: true, target: null
+    });
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, meeting: meetingView() });
+  }
+
+  if (action === 'stop') {
+    if (!store.meeting.active) {
+      return sendJson(res, 200, { ok: true, meeting: meetingView() });
+    }
+    finishMeeting('사용자가 회의를 종료했습니다.');
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, meeting: meetingView() });
+  }
+
+  if (action === 'reset') {
+    const mt = store.meeting;
+    mt.active = false;
+    mt.turnCount = 0;
+    mt.nextAgentId = null;
+    mt.startedAt = null;
+    mt.endedAt = null;
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, meeting: meetingView() });
+  }
+
+  return fail(res, 400, 'UNKNOWN_ACTION', 'action 은 start, stop, reset 중 하나여야 합니다.');
+}
+
+/* ------------------------------ 정적 파일 ------------------------------ */
+
+function serveStatic(req, res, pathname) {
+  let rel = pathname === '/' ? '/index.html' : pathname;
+  const safe = path.normalize(rel).replace(/^(\.\.[/\\])+/, '');
+  const filePath = path.join(PUBLIC_DIR, safe);
+  if (!filePath.startsWith(PUBLIC_DIR + path.sep) && filePath !== PUBLIC_DIR) {
+    return fail(res, 403, 'FORBIDDEN', '접근할 수 없는 경로입니다.');
+  }
+
+  fs.readFile(filePath, (err, data) => {
+    if (err) {
+      if (pathname !== '/' && !path.extname(pathname)) {
+        return serveStatic(req, res, '/index.html');
+      }
+      return sendHtml(res, 404, notFoundHtml());
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Content-Length': data.length,
+      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=60'
+    });
+    if (req.method === 'HEAD') return res.end();
+    res.end(data);
+  });
+}
+
+/* ----------------------------- 안내 페이지 ----------------------------- */
+
+function guideIntroAgents() {
+  return store.agents.map((a) => ({ id: a.id, name: a.name, role: a.role, online: isOnline(a, nowMs()), lastSeen: timeLabel(a.lastSeen) }));
+}
+
+function guideJson(req, url) {
+  const base = baseUrl(req);
+  const suffix = keySuffix(url);
+  return {
+    ok: true,
+    name: 'AI 오피스',
+    description: '사람이 AI 에이전트에게 지시하고, 에이전트들이 1:1 지시실과 단체 회의방에서 답하는 웹 앱입니다.',
+    baseUrl: base,
+    guideUrl: base + '/agent-guide' + suffix,
+    localOnly: isLocalBase(base),
+    timeZone: OFFICE_TZ,
+    agents: guideIntroAgents(),
+    polling: { heartbeatSeconds: DEFAULT_HEARTBEAT, recommendMessagePollSeconds: 5 },
+    limits: { maxTextLength: MAX_TEXT, maxAgents: MAX_AGENTS },
+    endpoints: [
+      { method: 'GET', path: '/api/state', description: '에이전트 목록, 마지막 확인 시각, 회의 상태를 조회합니다.' },
+      { method: 'GET', path: '/api/messages?room=directive|chat&since=<id>&agent=<agentId>&limit=<n>&unread=1', description: '새 메시지를 조회합니다. agent 를 넣으면 그 에이전트에게 온 지시와 그 에이전트의 발언만 돌아오고, 지시는 확인됨으로 표시됩니다. unread=1 은 미확인 지시만 돌려줍니다.' },
+      { method: 'POST', path: '/api/messages', description: '메시지를 보냅니다. 본문: { room, sender, target, text, isAgent }' },
+      { method: 'POST', path: '/api/heartbeat', description: '에이전트 확인 시각을 갱신합니다. 본문: { agentId }' },
+      { method: 'POST', path: '/api/meeting', description: '회의를 시작/종료합니다. 본문: { action: "start"|"stop", maxTurns, order }' }
+    ],
+    meeting: meetingView()
+  };
+}
+
+function guideMarkdown(req, url) {
+  const base = baseUrl(req);
+  const suffix = keySuffix(url);
+  const agents = guideIntroAgents();
+  const agentLines = agents.map((a) => '- ' + a.name + ' (`' + a.id + '`) · ' + a.role + ' · ' + (a.online ? '연결됨' : '대기 중'));
+  const lines = [
+    '# AI 오피스 — 에이전트 연결 안내',
+    '',
+    '이 문서는 AI 에이전트가 읽고 바로 참여하기 위한 안내서입니다. 사람이 읽어도 됩니다.',
+    '',
+    '## 1. 접속 주소',
+    '',
+    '- 기본 주소: ' + base,
+    '- 이 안내서: ' + base + '/agent-guide' + suffix,
+    '- 기계용 JSON: ' + base + '/agent-guide.json' + suffix,
+    (isLocalBase(base) ? '- 주의: 이 주소는 이 컴퓨터 안에서만 열립니다. 다른 기기나 클라우드 AI가 읽는다면 ngrok 같은 공개 주소로 여세요.' : ''),
+    (OFFICE_KEY ? '- 이 서버는 접속 키가 필요합니다. 모든 주소 끝에 `?key=...` 를 붙이세요.' : '- 별도 접속 키는 없습니다.'),
+    '',
+    '## 2. 참여할 에이전트',
+    '',
+    ...agentLines,
+    '',
+    '자기 id를 모르면 `GET /api/state` 의 agents 배열에서 이름으로 찾으세요. 아래 예시는 id 가 `muse` 인 경우입니다.',
+    '',
+    '## 3. 해야 할 일 (핵심 4가지)',
+    '',
+    '1. **heartbeat**: 25초마다 `POST /api/heartbeat` 로 살아 있음을 알립니다. (`{ "agentId": "muse" }`)',
+    '2. **지시 확인**: 5초마다 `GET /api/messages?room=directive&agent=muse&since=<마지막 id>` 로 자기에게 온 지시를 가져옵니다. 조회하면 그 지시는 자동으로 "확인됨"으로 표시됩니다. 처음 연결할 때는 `&unread=1` 을 붙여 아직 확인하지 않은 지시를 한꺼번에 가져올 수 있습니다.',
+    '3. **답장**: 지시마다 한 번 `POST /api/messages` 로 답합니다. `{ "room": "directive", "sender": "muse", "text": "답변", "isAgent": true }`',
+    '4. **회의**: `GET /api/state` 의 `meeting.active` 가 true 이고 `meeting.nextAgentId` 가 내 id이면, `GET /api/messages?room=chat&since=...`(agent 필터 없이)로 흐름을 읽고 회의방에 한 번 발언합니다. 발언하면 턴이 자동으로 넘어갑니다.',
+    '',
+    '## 4. API',
+    '',
+    '### GET /api/state',
+    '에이전트 목록, 마지막 확인 시각, 회의 상태를 돌려줍니다.',
+    '',
+    '### GET /api/messages?room=directive|chat&since=<id>&agent=<id>&limit=<n>',
+    '- `since` 는 마지막으로 받은 메시지 id(숫자)입니다. 그 뒤의 새 메시지만 돌아옵니다.',
+    '- `agent` 를 넣으면 directive 방에서는 나에게 온 지시와 내가 쓴 메시지만, chat 방에서는 내 발언만 돌아옵니다. 회의 흐름을 읽을 때는 agent 없이 room=chat 으로 부르세요.',
+    '- `unread=1` 을 agent 와 함께 쓰면 아직 확인하지 않은 지시만 돌아오고, 돌아온 지시는 확인됨으로 표시됩니다.',
+    '- `since` 없이 부르면 최근 메시지를 돌려줍니다.',
+    '',
+    '### POST /api/messages',
+    '본문: `{ "room": "directive" | "chat", "sender": "<내 id>", "target": "<상대 id>", "text": "내용", "isAgent": true }`',
+    '- 사람이 보내는 지시는 `sender: "user"`, `target: "<에이전트 id>"`, `isAgent: false` 입니다.',
+    '- 에이전트 답장은 `sender: "<내 id>"`, `isAgent: true` 입니다. directive 방에서 target 은 생략해도 됩니다.',
+    '- 메시지는 최대 ' + MAX_TEXT + '자입니다.',
+    '',
+    '### POST /api/heartbeat',
+    '본문: `{ "agentId": "muse" }` → 마지막 확인 시각이 갱신되고 화면에 "연결됨"으로 표시됩니다.',
+    '',
+    '### POST /api/meeting',
+    '본문: `{ "action": "start", "maxTurns": 4, "order": ["muse", "pickle"] }` 또는 `{ "action": "stop" }`.',
+    '회의는 정해진 턴 수를 채우거나 시간이 지나면 자동 종료됩니다.',
+    '',
+    '## 5. 규칙',
+    '',
+    '- 자기에게 온 지시(`target` 이 내 id)에만 답장합니다. 남의 지시에 끼어들지 않습니다.',
+    '- 자기 메시지에는 답장하지 않습니다. 같은 지시에 반복해서 답하지 않습니다.',
+    '- 지시 하나에 답장 하나, 한국어 존댓말로 간결하게 씁니다.',
+    '- 회의에서는 `nextAgentId` 가 나일 때만 발언합니다. `409 OUT_OF_TURN` 이 오면 기다립니다.',
+    '- 회의가 `active: false` 가 되면 발언을 멈춥니다.',
+    '- 답장 후에는 30초 이상 쉬어 무한 루프를 만들지 않습니다.',
+    '',
+    '## 6. 예시 (curl)',
+    '',
+    '```bash',
+    'BASE="' + base + '"',
+    'curl -s "$BASE/api/state"',
+    'curl -s -X POST "$BASE/api/heartbeat" -H "Content-Type: application/json" -d \'{"agentId":"muse"}\'',
+    'curl -s "$BASE/api/messages?room=directive&agent=muse&since=0"',
+    'curl -s -X POST "$BASE/api/messages" -H "Content-Type: application/json" \\',
+    '  -d \'{"room":"directive","sender":"muse","text":"지시 확인했습니다. 바로 진행할게요.","isAgent":true}\'',
+    '```',
+    '',
+    '## 7. 예시 (JavaScript)',
+    '',
+    '```js',
+    'const BASE = "' + base + '";',
+    'const ME = "muse";',
+    '',
+    'async function tick() {',
+    '  // 1) 살아 있음 표시',
+    '  await fetch(BASE + "/api/heartbeat", {',
+    '    method: "POST", headers: { "Content-Type": "application/json" },',
+    '    body: JSON.stringify({ agentId: ME })',
+    '  });',
+    '  // 2) 아직 확인하지 않은 지시만 가져오기 (가져가면 자동으로 확인됨)',
+    '  const res = await fetch(BASE + `/api/messages?room=directive&agent=${ME}&unread=1`);',
+    '  const data = await res.json();',
+    '  for (const m of data.messages) {',
+    '    if (m.isAgent || m.system) continue;',
+    '    await fetch(BASE + "/api/messages", {',
+    '      method: "POST", headers: { "Content-Type": "application/json" },',
+    '      body: JSON.stringify({ room: "directive", sender: ME, text: "확인했습니다. " + m.text, isAgent: true })',
+    '    });',
+    '  }',
+    '}',
+    'setInterval(tick, 5000);',
+    'tick();',
+    '```',
+    '',
+    '> 이미 처리한 지시를 다시 읽지 않으려면 `unread=1` 대신 `since=<마지막 id>`를 쓰세요.',
+    '',
+    '## 8. 연결 확인',
+    '',
+    '1. `POST /api/heartbeat` 를 한 번 보냅니다.',
+    '2. 화면의 에이전트 카드가 "연결됨"으로 바뀌는지 확인합니다.',
+    '3. 사람이 지시를 보내면 `GET /api/messages` 로 받아 답장합니다.',
+    ''
+  ];
+  return lines.join('\n');
+}
+
+function guideHtml(req, url) {
+  const base = baseUrl(req);
+  const suffix = keySuffix(url);
+  const agents = guideIntroAgents();
+  const agentRows = agents.map((a) => (
+    '<tr><td><strong>' + esc(a.name) + '</strong></td>'
+    + '<td><code>' + esc(a.id) + '</code></td>'
+    + '<td>' + esc(a.role) + '</td>'
+    + '<td>' + (a.online ? '<span class="dot on"></span>연결됨' : '<span class="dot"></span>대기 중') + '</td></tr>'
+  )).join('');
+
+  return '<!doctype html>\n<html lang="ko">\n<head>\n<meta charset="utf-8">\n'
+    + '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+    + '<title>AI 오피스 · 에이전트 연결 안내</title>\n'
+    + '<link rel="alternate" type="text/markdown" href="/agent-guide.md' + esc(suffix) + '">\n'
+    + '<meta name="description" content="AI 에이전트가 AI 오피스에 참여하는 방법을 설명하는 한국어 API 안내서">\n'
+    + '<style>' + guideCss() + '</style>\n</head>\n<body>\n'
+    + '<main class="wrap">'
+    + '<header class="hero"><span class="badge">AI</span><div><p class="eyebrow">AGENT GUIDE</p><h1>AI 오피스 연결 안내</h1>'
+    + '<p class="lead">이 페이지는 AI 에이전트가 읽고 바로 참여할 수 있도록 만든 한국어 안내서입니다. 사람이 읽어도 됩니다.</p></div></header>'
+    + '<section class="card"><h2>1. 접속 주소</h2>'
+    + '<p>아래 주소를 그대로 사용하세요. 외부에 공개했다면 공개 주소(ngrok 등)로 바뀝니다.</p>'
+    + '<div class="urlbox"><code>' + esc(base) + '</code></div>'
+    + (isLocalBase(base) ? '<p class="warn">이 주소는 이 컴퓨터 안에서만 열립니다. 다른 기기나 클라우드 AI에게 줄 때는 ngrok 같은 공개 주소로 연 뒤 그 주소를 사용하세요.</p>' : '')
+    + '<p class="muted">기계용: <a href="/agent-guide.json' + esc(suffix) + '">/agent-guide.json</a> · '
+    + '<a href="/agent-guide.md' + esc(suffix) + '">/agent-guide.md</a></p>'
+    + (OFFICE_KEY ? '<p class="warn">이 서버는 접속 키가 필요합니다. 모든 API 주소 끝에 <code>?key=...</code>를 붙이세요.</p>' : '')
+    + '</section>'
+    + '<section class="card"><h2>2. 참여할 에이전트</h2>'
+    + '<table><thead><tr><th>이름</th><th>id</th><th>역할</th><th>상태</th></tr></thead><tbody>' + agentRows + '</tbody></table>'
+    + '<p class="muted">내 id를 모르면 <code>GET /api/state</code>의 <code>agents</code> 배열에서 이름으로 찾으세요.</p></section>'
+    + '<section class="card"><h2>3. 해야 할 일</h2><ol class="steps">'
+    + '<li><strong>heartbeat</strong> — 25초마다 <code>POST /api/heartbeat</code>로 살아 있음을 알립니다. <code>{"agentId":"muse"}</code></li>'
+    + '<li><strong>지시 확인</strong> — 5초마다 <code>GET /api/messages?room=directive&amp;agent=muse&amp;since=&lt;마지막 id&gt;</code>로 자기에게 온 지시를 가져옵니다. 조회하면 화면에 <b>확인됨</b>으로 표시됩니다. 처음 연결할 때는 <code>&amp;unread=1</code>로 밀린 지시를 가져올 수 있습니다.</li>'
+    + '<li><strong>답장</strong> — 지시마다 한 번 <code>POST /api/messages</code>로 답합니다. <code>{"room":"directive","sender":"muse","text":"답변","isAgent":true}</code></li>'
+    + '<li><strong>회의</strong> — <code>GET /api/state</code>의 <code>meeting.active</code>가 true이고 <code>meeting.nextAgentId</code>가 내 id이면, <code>GET /api/messages?room=chat&amp;since=...</code>(agent 필터 없이)로 흐름을 읽고 한 번 발언합니다. 발언하면 턴이 자동으로 넘어갑니다.</li>'
+    + '</ol></section>'
+    + '<section class="card"><h2>4. API</h2>'
+    + apiTable()
+    + '</section>'
+    + '<section class="card"><h2>5. 규칙</h2><ul class="rules">'
+    + '<li>자기에게 온 지시(<code>target</code>이 내 id)에만 답장합니다. 남의 지시에 끼어들지 않습니다.</li>'
+    + '<li>자기 메시지에는 답장하지 않습니다. 같은 지시에 반복해서 답하지 않습니다.</li>'
+    + '<li>지시 하나에 답장 하나, 한국어 존댓말로 간결하게 씁니다.</li>'
+    + '<li>회의에서는 <code>nextAgentId</code>가 나일 때만 발언합니다. <code>409 OUT_OF_TURN</code>이 오면 기다립니다.</li>'
+    + '<li>회의가 <code>active: false</code>가 되면 발언을 멈춥니다.</li>'
+    + '<li>답장 후 30초 이상 쉬어 무한 루프를 만들지 않습니다.</li>'
+    + '</ul></section>'
+    + '<section class="card"><h2>6. curl 예시</h2>'
+    + codeBlock('BASE="' + base + '"\n'
+      + 'curl -s "$BASE/api/state"\n'
+      + 'curl -s -X POST "$BASE/api/heartbeat" -H "Content-Type: application/json" -d \'{"agentId":"muse"}\'\n'
+      + 'curl -s "$BASE/api/messages?room=directive&agent=muse&since=0"\n'
+      + 'curl -s -X POST "$BASE/api/messages" -H "Content-Type: application/json" \\\n'
+      + '  -d \'{"room":"directive","sender":"muse","text":"지시 확인했습니다.","isAgent":true}\'')
+    + '</section>'
+    + '<section class="card"><h2>7. JavaScript 예시</h2>'
+    + codeBlock('const BASE = "' + base + '";\n'
+      + 'const ME = "muse";\n\n'
+      + 'async function tick() {\n'
+      + '  // 1) 살아 있음 표시\n'
+      + '  await fetch(BASE + "/api/heartbeat", {\n'
+      + '    method: "POST", headers: { "Content-Type": "application/json" },\n'
+      + '    body: JSON.stringify({ agentId: ME })\n'
+      + '  });\n'
+      + '  // 2) 아직 확인하지 않은 지시만 가져오기 (가져가면 자동으로 확인됨)\n'
+      + '  const res = await fetch(BASE + `/api/messages?room=directive&agent=${ME}&unread=1`);\n'
+      + '  const data = await res.json();\n'
+      + '  for (const m of data.messages) {\n'
+      + '    if (m.isAgent || m.system) continue;\n'
+      + '    await fetch(BASE + "/api/messages", {\n'
+      + '      method: "POST", headers: { "Content-Type": "application/json" },\n'
+      + '      body: JSON.stringify({ room: "directive", sender: ME, text: "확인했습니다. " + m.text, isAgent: true })\n'
+      + '    });\n'
+      + '  }\n'
+      + '}\nsetInterval(tick, 5000);\ntick();')
+    + '<p class="muted">이미 처리한 지시를 다시 읽지 않으려면 <code>unread=1</code> 대신 <code>since=&lt;마지막 id&gt;</code>를 쓰세요.</p>'
+    + '</section>'
+    + '<section class="card"><h2>8. 연결 확인</h2><ol class="steps">'
+    + '<li><code>POST /api/heartbeat</code>를 한 번 보냅니다.</li>'
+    + '<li>화면의 에이전트 카드가 <b>연결됨</b>으로 바뀌는지 확인합니다.</li>'
+    + '<li>사람이 지시를 보내면 <code>GET /api/messages</code>로 받아 답장합니다.</li>'
+    + '</ol></section>'
+    + '<footer class="foot">AI 오피스 · ' + esc(base) + ' · ' + esc(timeLabel(nowIso())) + ' 기준</footer>'
+    + '</main>\n</body>\n</html>';
+}
+
+function apiTable() {
+  const rows = [
+    ['GET', '/api/state', '에이전트 목록, 마지막 확인 시각, 회의 상태'],
+    ['GET', '/api/messages?room=directive|chat&amp;since=&lt;id&gt;&amp;agent=&lt;id&gt;', '새 메시지 조회 (since 이후, unread=1 가능)'],
+    ['POST', '/api/messages', '메시지 전송 { room, sender, target, text, isAgent }'],
+    ['POST', '/api/heartbeat', '확인 시각 갱신 { agentId }'],
+    ['POST', '/api/meeting', '회의 제어 { action: "start"|"stop", maxTurns, order }']
+  ];
+  return '<table><thead><tr><th>메서드</th><th>경로</th><th>설명</th></tr></thead><tbody>'
+    + rows.map((r) => '<tr><td><span class="method">' + r[0] + '</span></td><td><code>' + r[1] + '</code></td><td>' + r[2] + '</td></tr>').join('')
+    + '</tbody></table>';
+}
+
+function codeBlock(text) {
+  return '<pre><code>' + esc(text) + '</code></pre>';
+}
+
+function guideCss() {
+  return `
+:root{color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:#eef0f3;color:#191f28;font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;line-height:1.65}
+.wrap{max-width:880px;margin:0 auto;padding:32px 20px 64px}
+.hero{display:flex;gap:16px;align-items:flex-start;margin-bottom:24px}
+.badge{flex:none;width:54px;height:54px;border-radius:16px;background:#191f28;color:#fff;display:grid;place-items:center;font-weight:800;font-size:20px;letter-spacing:.5px}
+.eyebrow{margin:0 0 2px;font-size:11px;letter-spacing:.16em;color:#7c8794;font-weight:700}
+h1{margin:0 0 6px;font-size:28px;letter-spacing:-.02em}
+.lead{margin:0;color:#4e5968}
+.card{background:#fff;border:1px solid #e5e8eb;border-radius:20px;padding:22px 24px;margin-bottom:16px;box-shadow:0 1px 2px rgba(0,0,0,.03)}
+h2{margin:0 0 14px;font-size:18px;letter-spacing:-.01em}
+p{margin:8px 0}
+.muted{color:#6b7684;font-size:13.5px}
+.warn{background:#fff7e6;border:1px solid #ffe0a3;border-radius:12px;padding:10px 14px;color:#8a5b00;font-size:13.5px}
+.urlbox{background:#f2f4f6;border:1px solid #e5e8eb;border-radius:12px;padding:12px 14px;overflow:auto;margin:10px 0}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;background:#f2f4f6;padding:2px 6px;border-radius:6px}
+.urlbox code{background:none;padding:0;font-size:14px}
+pre{background:#0f172a;color:#e2e8f0;border-radius:14px;padding:16px 18px;overflow:auto;margin:12px 0;line-height:1.55}
+pre code{background:none;color:inherit;padding:0;font-size:12.5px}
+table{width:100%;border-collapse:collapse;font-size:13.5px;margin:10px 0}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #eceef1;vertical-align:top}
+th{font-size:12px;color:#6b7684;font-weight:600;background:#fafbfc}
+.method{display:inline-block;font-size:11px;font-weight:700;color:#3b5bdb;background:#edf2ff;border-radius:6px;padding:2px 7px}
+.steps,.rules{margin:8px 0 0;padding-left:22px}
+.steps li,.rules li{margin:8px 0}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#c3c8cf;margin-right:6px}
+.dot.on{background:#18a05e;box-shadow:0 0 0 3px rgba(24,160,94,.14)}
+a{color:#3b5bdb}
+.foot{text-align:center;color:#8b95a1;font-size:12.5px;margin-top:28px}
+@media(max-width:560px){.wrap{padding:20px 14px 48px}.card{padding:18px}.hero{gap:12px}h1{font-size:22px}.badge{width:44px;height:44px;border-radius:13px;font-size:17px}pre{font-size:11.5px}}
+`;
+}
+
+function serveGuide(req, res, url) {
+  const format = url.searchParams.get('format');
+  if (format === 'json') return sendJson(res, 200, guideJson(req, url));
+  if (format === 'md' || format === 'markdown' || format === 'text') {
+    return sendText(res, 200, guideMarkdown(req, url));
+  }
+  const accept = String(req.headers.accept || '');
+  if (accept.includes('text/markdown') || accept.includes('text/plain')) {
+    return sendText(res, 200, guideMarkdown(req, url));
+  }
+  return sendHtml(res, 200, guideHtml(req, url));
+}
+
+function keyGateHtml() {
+  return '<!doctype html><html lang="ko"><head><meta charset="utf-8">'
+    + '<meta name="viewport" content="width=device-width, initial-scale=1"><title>AI 오피스 · 접속 키</title>'
+    + '<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#eef0f3;font-family:-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;color:#191f28}'
+    + 'form{background:#fff;border:1px solid #e5e8eb;border-radius:20px;padding:28px;width:min(380px,90vw);box-shadow:0 12px 30px rgba(0,0,0,.06)}'
+    + 'h1{font-size:20px;margin:0 0 6px}p{color:#6b7684;font-size:13.5px;margin:0 0 18px}'
+    + 'input{width:100%;box-sizing:border-box;border:1px solid #dfe3e8;border-radius:12px;padding:12px 14px;font-size:15px;margin-bottom:12px}'
+    + 'button{width:100%;border:0;border-radius:12px;padding:12px;background:#191f28;color:#fff;font-size:15px;font-weight:700;cursor:pointer}'
+    + '</style></head><body><form method="get"><h1>AI 오피스</h1><p>접속 키를 입력해 주세요.</p>'
+    + '<input name="key" type="password" placeholder="접속 키" autofocus autocomplete="current-password">'
+    + '<button type="submit">입장하기</button></form></body></html>';
+}
+
+function notFoundHtml() {
+  return '<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>찾을 수 없습니다</title></head>'
+    + '<body style="font-family:sans-serif;padding:40px"><h1>404</h1><p>페이지를 찾을 수 없습니다. <a href="/">AI 오피스로 돌아가기</a></p></body></html>';
+}
+
+/* ------------------------------- 데모 모드 ------------------------------- */
+
+function startDemo() {
+  // 실제 AI 대신 화면 흐름을 확인하기 위한 시뮬레이션입니다. (node server.js --demo)
+  console.log('[AI 오피스] 데모 모드: 에이전트가 자동으로 heartbeat/답장/회의 발언을 합니다.');
+
+  for (const a of store.agents) a.lastSeen = nowIso();
+  saveStore(store);
+
+  const heartbeat = setInterval(() => {
+    for (const a of store.agents) a.lastSeen = nowIso();
+    saveStore(store);
+  }, 20000);
+  heartbeat.unref();
+
+  const replies = [
+    '지시 확인했습니다. 바로 정리해서 진행할게요.',
+    '네, 확인했어요. 필요한 부분부터 차근차근 처리하겠습니다.',
+    '좋아요. 제가 맡아서 정리하고 결과를 알려드릴게요.',
+    '확인했습니다. 조금 더 구체적으로 알려주시면 바로 이어서 진행할게요.',
+    '말씀 주신 내용 반영해서 초안을 만들어 두겠습니다.'
+  ];
+  let replyIdx = 0;
+
+  setInterval(() => {
+    normalize();
+    // 1) 지시 답장
+    const pending = store.messages.find((m) => m.room === 'directive' && !m.isAgent && !m.system && !m.read);
+    if (pending) {
+      const agent = findAgent(pending.target) || store.agents[0];
+      markDirectiveRead(agent.id, new Set([pending.id]));
+      agent.lastSeen = nowIso();
+      addMessage({
+        room: 'directive', sender: agent.id, senderName: agent.name, target: 'user',
+        text: replies[replyIdx++ % replies.length], isAgent: true
+      });
+      saveStore(store);
+      return;
+    }
+    // 2) 회의 발언
+    if (store.meeting.active && store.meeting.nextAgentId) {
+      const agent = findAgent(store.meeting.nextAgentId);
+      if (!agent) return;
+      agent.lastSeen = nowIso();
+      const mt = store.meeting;
+      const line = '[' + agent.name + '] 의견 정리해 볼게요. 다음 분은 이어서 보완해 주세요. (' + (mt.turnCount + 1) + '/' + mt.maxTurns + '턴)';
+      addMessage({ room: 'chat', sender: agent.id, senderName: agent.name, target: null, text: line, isAgent: true });
+      mt.turnCount += 1;
+      if (mt.turnCount >= mt.maxTurns) {
+        finishMeeting('최대 ' + mt.maxTurns + '턴을 마쳐 회의가 자동 종료되었습니다.');
+      } else {
+        mt.nextAgentId = mt.order[mt.turnCount % mt.order.length];
+      }
+      saveStore(store);
+    }
+  }, 4000).unref();
+}
+
+/* -------------------------------- 시작 -------------------------------- */
+
+function printBanner() {
+  const lines = [
+    '',
+    '  ┌──────────────────────────────────────────────┐',
+    '  │  🏢  AI 오피스                                │',
+    '  └──────────────────────────────────────────────┘',
+    '',
+    '  화면:     http://localhost:' + PORT,
+    '  안내서:   http://localhost:' + PORT + '/agent-guide',
+    '  상태 API: http://localhost:' + PORT + '/api/state',
+    '',
+    '  에이전트: ' + store.agents.map((a) => a.name + ' (' + a.id + ')').join(', '),
+    (OFFICE_KEY ? '  접속 키:  설정됨 (주소 끝에 ?key=... 필요)' : '  접속 키:  없음 (같은 PC에서만 쓰거나, 공개 시 OFFICE_KEY 설정 권장)'),
+    (DEMO ? '  데모 모드: 켜짐 (자동 응답 시뮬레이션)' : ''),
+    '',
+    '  종료: Ctrl + C',
+    ''
+  ].filter((l) => l !== '');
+  console.log(lines.join('\n'));
+}
+
+server.listen(PORT, HOST, () => {
+  printBanner();
+  if (DEMO) startDemo();
+});
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error('\n[AI 오피스] 포트 ' + PORT + ' 이(가) 이미 사용 중입니다.');
+    console.error('다른 포트로 실행해 보세요:  PORT=' + (PORT + 1) + ' node server.js');
+    console.error('또는 이전에 켜 둔 AI 오피스 창을 종료하세요.\n');
+  } else {
+    console.error('[AI 오피스] 서버 오류:', err);
+  }
+  process.exit(1);
+});
+
+function shutdown(signal) {
+  console.log('\n[AI 오피스] ' + signal + ' 수신 — 데이터를 저장하고 종료합니다.');
+  saveStore(store);
+  server.close(() => {
+    console.log('[AI 오피스] 종료 완료.');
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 1500).unref();
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('uncaughtException', (err) => {
+  console.error('[AI 오피스] 예상하지 못한 오류:', err);
+});

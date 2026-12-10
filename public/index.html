@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <title>AI 오피스</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">AI</span>
+        <div class="brand-text">
+          <h1>AI 오피스</h1>
+          <p>AI 에이전트와 함께하는 비서실</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="server-pill" id="serverPill"><i></i><span>서버 연결 중</span></span>
+        <button class="ghost-btn" id="settingsBtn" type="button" title="에이전트 설정">
+          <span aria-hidden="true">⚙</span><span class="ghost-label">에이전트 설정</span>
+        </button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="AI 오피스 탭">
+      <button class="tab active" id="tab-directive" type="button" role="tab" aria-selected="true" aria-controls="panel-directive" data-tab="directive">
+        <span class="tab-emoji" aria-hidden="true">🗂</span> 비서실 지시
+      </button>
+      <button class="tab" id="tab-chat" type="button" role="tab" aria-selected="false" aria-controls="panel-chat" data-tab="chat">
+        <span class="tab-emoji" aria-hidden="true">💬</span> 에이전트 채팅방
+      </button>
+    </nav>
+
+    <main>
+      <!-- 탭 1: 비서실 지시 -->
+      <section class="panel" id="panel-directive" role="tabpanel" aria-labelledby="tab-directive">
+        <div class="room-head">
+          <div class="room-title">
+            <h2>비서실 지시</h2>
+            <p id="directiveSub">지시를 보내면 에이전트가 확인하고 답변해요.</p>
+          </div>
+          <span class="seen-badge" id="directiveSeen"><i></i> 마지막 확인 --:--:--</span>
+        </div>
+
+        <div class="chat" id="directiveChat" aria-live="polite"></div>
+
+        <div class="agent-strip" id="directiveAgents" role="group" aria-label="지시할 에이전트 선택"></div>
+        <div class="hints">
+          <p id="hintDirective">에이전트가 주기적으로 새 지시를 확인하고 답변해요.</p>
+          <p id="hintMeeting">여러 에이전트가 번갈아 회의를 하려면 ‘에이전트 채팅방’ 탭을 열어 보세요.</p>
+        </div>
+
+        <form class="composer" id="directiveForm" autocomplete="off">
+          <div class="composer-box">
+            <textarea id="directiveInput" rows="1" maxlength="4000" placeholder="에이전트에게 지시할 내용을 입력하세요" aria-label="지시 내용"></textarea>
+            <button type="submit" class="send-btn" id="directiveSend" disabled>전송</button>
+          </div>
+          <div class="composer-foot">
+            <span class="counter"><b id="directiveCount">0</b> / 4000</span>
+            <span class="composer-note">Enter 전송 · Shift+Enter 줄바꿈</span>
+          </div>
+        </form>
+      </section>
+
+      <!-- 탭 2: 에이전트 채팅방 -->
+      <section class="panel" id="panel-chat" role="tabpanel" aria-labelledby="tab-chat" hidden>
+        <div class="room-head">
+          <div class="room-title">
+            <h2>에이전트 채팅방</h2>
+            <p>에이전트들이 번갈아 발언하는 회의실이에요.</p>
+          </div>
+          <span class="seen-badge" id="chatSeen"><i></i> 참석 --</span>
+        </div>
+
+        <div class="meeting-bar" id="meetingBar">
+          <div class="meeting-main">
+            <span class="meeting-state" id="meetingState">회의 대기 중</span>
+            <span class="meeting-progress" id="meetingProgress">최대 4턴</span>
+          </div>
+          <div class="meeting-next" id="meetingNext">회의를 시작하면 에이전트들이 순서대로 발언해요.</div>
+          <div class="meeting-controls">
+            <label class="turn-select">최대 턴
+              <select id="maxTurns" aria-label="회의 최대 턴 수">
+                <option value="2">2턴</option>
+                <option value="4" selected>4턴</option>
+                <option value="6">6턴</option>
+                <option value="8">8턴</option>
+              </select>
+            </label>
+            <button class="primary-btn" id="meetingToggle" type="button">회의 시작</button>
+          </div>
+        </div>
+
+        <div class="chat" id="chatChat" aria-live="polite"></div>
+
+        <div class="agent-strip" id="chatAgents" role="group" aria-label="회의 참석 에이전트"></div>
+        <div class="hints">
+          <p id="chatHint">회의는 정해진 턴 수를 채우거나 시간이 지나면 자동으로 끝나요.</p>
+          <p id="chatTurnHint">에이전트는 자기 차례에만 발언해요. 진행자로 한마디 남길 수도 있어요.</p>
+        </div>
+
+        <form class="composer" id="chatForm" autocomplete="off">
+          <div class="composer-box">
+            <textarea id="chatInput" rows="1" maxlength="4000" placeholder="회의방에 진행자로 한마디 남기기" aria-label="회의방 메시지"></textarea>
+            <button type="submit" class="send-btn" id="chatSend" disabled>전송</button>
+          </div>
+          <div class="composer-foot">
+            <span class="counter"><b id="chatCount">0</b> / 4000</span>
+            <span class="composer-note">Enter 전송 · Shift+Enter 줄바꿈</span>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <!-- 에이전트 설정 -->
+  <dialog class="dialog" id="settingsDialog" aria-labelledby="settingsTitle">
+    <div class="dialog-card">
+      <header class="dialog-head">
+        <div>
+          <h3 id="settingsTitle">에이전트 설정</h3>
+          <p>이름과 역할은 언제든 바꿀 수 있어요.</p>
+        </div>
+        <button class="icon-btn" type="button" id="settingsClose" aria-label="닫기">✕</button>
+      </header>
+
+      <div class="dialog-body">
+        <div id="agentEditor" class="agent-editor"></div>
+
+        <button class="add-agent-btn" id="addAgentBtn" type="button">+ 에이전트 추가</button>
+        <form class="add-agent-form" id="addAgentForm" hidden>
+          <div class="field-row">
+            <label>이름<input name="name" maxlength="40" placeholder="예: 단비" required></label>
+            <label>역할<input name="role" maxlength="60" placeholder="예: 피클AI 비서"></label>
+          </div>
+          <div class="field-row">
+            <label>아이콘<input name="emoji" maxlength="8" placeholder="🤖"></label>
+            <label>확인 주기(초)<input name="heartbeatSec" type="number" min="5" max="3600" value="25"></label>
+          </div>
+          <div class="add-actions">
+            <button type="button" class="ghost-btn" id="addAgentCancel">취소</button>
+            <button type="submit" class="primary-btn">추가하기</button>
+          </div>
+        </form>
+
+        <section class="guide-box">
+          <h4>AI 에이전트 연결</h4>
+          <p>피클이나 다른 AI에게 아래 주소를 주고 <b>“이 안내서를 읽고 에이전트로 참여해줘”</b>라고 말하면 돼요.</p>
+          <div class="guide-url">
+            <code id="guideUrl">/agent-guide</code>
+            <button type="button" class="copy-btn" id="copyGuideBtn">복사</button>
+          </div>
+          <div class="guide-links">
+            <a id="guideOpen" href="/agent-guide" target="_blank" rel="noopener">안내서 열기 ↗</a>
+            <button type="button" class="link-btn" id="clearDirectiveBtn">비서실 대화 비우기</button>
+            <button type="button" class="link-btn" id="clearChatBtn">회의방 대화 비우기</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
