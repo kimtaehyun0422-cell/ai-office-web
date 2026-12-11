@@ -15,6 +15,8 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+// 화면(public/app.js)과 같은 @멘션 규칙을 쓰기 위해 공용 모듈을 불러옵니다.
+const Mentions = require('./public/mentions.js');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -35,6 +37,7 @@ const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5MB
 const MAX_UPLOAD_BODY = 8 * 1024 * 1024; // base64 팽창분 포함 여유
 const MAX_ATTACHMENTS = 10;
 const MAX_FILE_NAME = 120;
+const MAX_MENTIONS = 10;
 const DEFAULT_HEARTBEAT = 25;
 const DEFAULT_DURATION_MIN = 10;
 
@@ -195,20 +198,27 @@ function migrate(s) {
   if (!Array.isArray(s.messages)) s.messages = [];
   s.messages = s.messages
     .filter((m) => m && typeof m === 'object' && typeof m.text === 'string')
-    .map((m) => ({
-      id: Number(m.id) || 0,
-      room: m.room === 'chat' ? 'chat' : 'directive',
-      sender: String(m.sender || (m.isAgent ? 'agent' : 'user')),
-      senderName: String(m.senderName || ''),
-      target: m.target ? String(m.target) : null,
-      text: String(m.text).slice(0, MAX_TEXT),
-      attachments: migrateAttachments(m.attachments),
-      isAgent: !!m.isAgent,
-      system: !!m.system,
-      createdAt: m.createdAt || nowIso(),
-      read: !!m.read,
-      readAt: m.readAt || null
-    }))
+    .map((m) => {
+      const text = String(m.text).slice(0, MAX_TEXT);
+      const mentionInfo = Mentions.parseMentions(text, s.agents);
+      return {
+        id: Number(m.id) || 0,
+        room: m.room === 'chat' ? 'chat' : 'directive',
+        sender: String(m.sender || (m.isAgent ? 'agent' : 'user')),
+        senderName: String(m.senderName || ''),
+        target: m.target ? String(m.target) : null,
+        text,
+        attachments: migrateAttachments(m.attachments),
+        mentions: mentionInfo.ids.slice(0, MAX_MENTIONS),
+        mentionAll: mentionInfo.all,
+        mentionGroup: m.mentionGroup ? String(m.mentionGroup).slice(0, 40) : null,
+        isAgent: !!m.isAgent,
+        system: !!m.system,
+        createdAt: m.createdAt || nowIso(),
+        read: !!m.read,
+        readAt: m.readAt || null
+      };
+    })
     .slice(-MAX_MESSAGES);
 
   const maxId = s.messages.reduce((m, x) => Math.max(m, x.id), 0);
@@ -418,6 +428,7 @@ function agentView(agent, atMs) {
 }
 
 function messageView(m) {
+  const mentionIds = Array.isArray(m.mentions) ? m.mentions : [];
   return {
     id: m.id,
     room: m.room,
@@ -427,6 +438,10 @@ function messageView(m) {
     targetName: m.target ? agentName(m.target) : null,
     text: m.text,
     attachments: migrateAttachments(m.attachments),
+    mentions: mentionIds.map((id) => ({ id, name: agentName(id) })),
+    mentionNames: mentionIds.map(agentName),
+    mentionAll: !!m.mentionAll,
+    mentionGroup: m.mentionGroup || null,
     isAgent: !!m.isAgent,
     system: !!m.system,
     createdAt: m.createdAt,
@@ -466,14 +481,19 @@ function meetingView() {
 }
 
 function addMessage(fields) {
+  const text = String(fields.text || '').slice(0, MAX_TEXT);
+  const mentionInfo = Mentions.parseMentions(text, store.agents);
   const m = {
     id: ++store.seq,
     room: fields.room,
     sender: fields.sender,
     senderName: fields.senderName || agentName(fields.sender),
     target: fields.target || null,
-    text: String(fields.text || '').slice(0, MAX_TEXT),
+    text,
     attachments: Array.isArray(fields.attachments) ? fields.attachments : [],
+    mentions: (Array.isArray(fields.mentions) ? fields.mentions : mentionInfo.ids).slice(0, MAX_MENTIONS),
+    mentionAll: fields.mentionAll !== undefined ? !!fields.mentionAll : mentionInfo.all,
+    mentionGroup: fields.mentionGroup || null,
     isAgent: !!fields.isAgent,
     system: !!fields.system,
     createdAt: nowIso(),
@@ -485,6 +505,34 @@ function addMessage(fields) {
     store.messages.splice(0, store.messages.length - MAX_MESSAGES);
   }
   return m;
+}
+
+/* ------------------------------ @멘션 도우미 ------------------------------ */
+
+// 지시 본문에 @all / @이름 이 있으면 전달 대상을 정합니다. (없으면 빈 배열)
+function mentionTargets(mentionInfo) {
+  if (!mentionInfo) return [];
+  if (mentionInfo.all) return store.agents.map((a) => a.id);
+  return mentionInfo.ids.filter((id) => store.agents.some((a) => a.id === id));
+}
+
+// 에이전트·화면이 읽을 멘션 규칙 안내입니다. (/api/state 와 /agent-guide 에 함께 살립니다)
+function mentionGuide() {
+  const first = store.agents[0];
+  return {
+    all: Mentions.ALL_TOKEN,
+    allAliases: Mentions.ALL_KEYS.map((k) => '@' + k),
+    syntax: '@이름 또는 @id · 모두 부를 때는 @all',
+    example: first ? '@' + first.name + ' 이거 확인해 주세요' : '@피클AI 이거 확인해 주세요',
+    agents: store.agents.map((a) => ({ id: a.id, name: a.name, token: '@' + a.name, altToken: '@' + a.id })),
+    rules: [
+      '비서실 지시에서 @all 을 붙이면 같은 지시가 에이전트 모두에게 한 명씩 따로 전달됩니다. 각자 자기 몫에만 답장합니다.',
+      '@이름 을 붙이면 그 에이전트에게만 전달됩니다. 여러 명을 부르면 각자에게 따로 전달됩니다.',
+      '멘션이 없으면 지금처럼 target 으로 고른 에이전트에게 전달됩니다.',
+      '받는 쪽은 지금처럼 GET /api/messages?room=directive&agent=<내 id>&unread=1 로 가져가면 됩니다. 메시지의 mentions 에 내 id 가 있으면 나를 부른 것입니다.',
+      '회의방(chat)에서는 발언 순서가 우선입니다. @이름 은 누구에게 하는 말인지 알려 주는 표시일 뿐, 차례를 건너뛰지 않습니다.'
+    ]
+  };
 }
 
 function markDirectiveRead(agentId, onlyIds) {
@@ -560,6 +608,7 @@ function publicState() {
     },
     agents: store.agents.map((a) => agentView(a, at)),
     meeting: meetingView(),
+    mentions: mentionGuide(),
     counts: {
       directive: store.messages.filter((m) => m.room === 'directive').length,
       chat: store.messages.filter((m) => m.room === 'chat').length
@@ -901,9 +950,12 @@ async function postMessage(req, res) {
   }
 
   const isAgent = body.isAgent === true || body.isAgent === 'true';
+  const mentionInfo = Mentions.parseMentions(text, store.agents);
   let senderId;
   let senderName;
   let target = null;
+  // 지시를 실제로 받을 에이전트들. 2명 이상이면 한 명씩 따로 전달합니다.
+  let targets = [];
 
   if (isAgent) {
     const agent = findAgent(body.sender);
@@ -935,17 +987,39 @@ async function postMessage(req, res) {
     senderId = 'user';
     senderName = '나';
     if (room === 'directive') {
-      const agent = findAgent(body.target) || (store.agents.length === 1 ? store.agents[0] : null);
-      if (!agent) {
-        return fail(res, 400, 'UNKNOWN_TARGET', '지시를 받을 에이전트(target)를 지정해 주세요.', {
-          agents: store.agents.map((a) => ({ id: a.id, name: a.name }))
-        });
+      // @all 이나 @이름 이 있으면 그 에이전트들에게 전달합니다. (멘션이 없으면 기존처럼 target)
+      targets = mentionTargets(mentionInfo);
+      if (!targets.length) {
+        const agent = findAgent(body.target) || (store.agents.length === 1 ? store.agents[0] : null);
+        if (!agent) {
+          return fail(res, 400, 'UNKNOWN_TARGET', '지시를 받을 에이전트(target)를 지정해 주세요.', {
+            agents: store.agents.map((a) => ({ id: a.id, name: a.name }))
+          });
+        }
+        targets = [agent.id];
       }
-      target = agent.id;
     }
   }
 
-  const msg = addMessage({ room, sender: senderId, senderName, target, text, isAgent, attachments });
+  const mentionGroup = targets.length > 1
+    ? 'g' + Date.now().toString(36) + '-' + randomHex(3)
+    : null;
+
+  const created = [];
+  if (targets.length) {
+    for (const targetId of targets) {
+      created.push(addMessage({
+        room, sender: senderId, senderName, target: targetId, text, isAgent, attachments,
+        mentions: mentionInfo.ids, mentionAll: mentionInfo.all, mentionGroup
+      }));
+    }
+  } else {
+    created.push(addMessage({
+      room, sender: senderId, senderName, target, text, isAgent, attachments,
+      mentions: mentionInfo.ids, mentionAll: mentionInfo.all
+    }));
+  }
+  const msg = created[0];
 
   let readMarked = 0;
   if (isAgent && room === 'directive') {
@@ -972,6 +1046,12 @@ async function postMessage(req, res) {
   return sendJson(res, 200, {
     ok: true,
     message: messageView(msg),
+    messages: created.map(messageView),
+    targets: created.map((m) => m.target).filter(Boolean),
+    targetNames: created.map((m) => agentName(m.target)).filter(Boolean),
+    mentions: msg.mentions.map(agentName),
+    mentionAll: !!msg.mentionAll,
+    mentionGroup: msg.mentionGroup || null,
     readMarked,
     meetingEnded,
     meeting: meetingView(),
@@ -1303,12 +1383,13 @@ function guideJson(req, url) {
     localOnly: isLocalBase(base),
     timeZone: OFFICE_TZ,
     agents: guideIntroAgents(),
+    mentions: mentionGuide(),
     polling: { heartbeatSeconds: DEFAULT_HEARTBEAT, recommendMessagePollSeconds: 5 },
     limits: { maxTextLength: MAX_TEXT, maxAgents: MAX_AGENTS, maxUploadBytes: MAX_UPLOAD_BYTES, maxAttachments: MAX_ATTACHMENTS },
     endpoints: [
       { method: 'GET', path: '/api/state', description: '에이전트 목록, 마지막 확인 시각, 회의 상태를 조회합니다.' },
-      { method: 'GET', path: '/api/messages?room=directive|chat&since=<id>&agent=<agentId>&limit=<n>&unread=1', description: '새 메시지를 조회합니다. agent 를 넣으면 그 에이전트에게 온 지시와 그 에이전트의 발언만 돌아오고, 지시는 확인됨으로 표시됩니다. unread=1 은 미확인 지시만 돌려줍니다. 각 메시지의 attachments 배열에 사진·파일 주소가 들어 있습니다.' },
-      { method: 'POST', path: '/api/messages', description: '메시지를 보냅니다. 본문: { room, sender, target, text, isAgent, attachments } — attachments 는 [{ name, url, mimeType, size }] 이고, 파일만 보낼 때는 text 를 비워도 됩니다.' },
+      { method: 'GET', path: '/api/messages?room=directive|chat&since=<id>&agent=<agentId>&limit=<n>&unread=1', description: '새 메시지를 조회합니다. agent 를 넣으면 그 에이전트에게 온 지시와 그 에이전트의 발언만 돌아오고, 지시는 확인됨으로 표시됩니다. unread=1 은 미확인 지시만 돌려줍니다. 각 메시지의 mentions 배열과 mentionAll 은 그 메시지가 누구를 불렀는지(@멘션) 알려 줍니다. attachments 배열에는 사진·파일 주소가 들어 있습니다.' },
+      { method: 'POST', path: '/api/messages', description: '메시지를 보냅니다. 본문: { room, sender, target, text, isAgent, attachments } — 비서실 지시에 @all 이나 @이름(@멘션)을 넣으면 그 에이전트들에게 각각 따로 전달되고, 보낸 뒤 mentions 에 부른 이름이 담겨 돌아옵니다. attachments 는 [{ name, url, mimeType, size }] 이고, 파일만 보낼 때는 text 를 비워도 됩니다.' },
       { method: 'POST', path: '/api/upload', description: '사진·파일을 올립니다. 본문: { filename, mimeType, dataBase64 } (최대 5MB). 돌아온 file.url 을 attachments 에 넣어 메시지로 보내면 상대가 읽습니다.' },
       { method: 'GET', path: '/uploads/<storedName>', description: '올린 파일을 받습니다. 이미지는 그대로, 그 밖의 파일은 다운로드로 내려갑니다.' },
       { method: 'POST', path: '/api/heartbeat', description: '에이전트 확인 시각을 갱신합니다. 본문: { agentId }' },
@@ -1352,7 +1433,7 @@ function guideMarkdown(req, url) {
     '## 4. API',
     '',
     '### GET /api/state',
-    '에이전트 목록, 마지막 확인 시각, 회의 상태를 돌려줍니다.',
+    '에이전트 목록, 마지막 확인 시각, 회의 상태를 돌려줍니다. `mentions` 항목에 @멘션 규칙(부를 수 있는 이름과 규칙)이 함께 들어 있습니다.',
     '',
     '### GET /api/messages?room=directive|chat&since=<id>&agent=<id>&limit=<n>',
     '- `since` 는 마지막으로 받은 메시지 id(숫자)입니다. 그 뒤의 새 메시지만 돌아옵니다.',
@@ -1380,7 +1461,24 @@ function guideMarkdown(req, url) {
     '본문: `{ "action": "start", "maxTurns": 4, "order": ["muse", "pickle"] }` 또는 `{ "action": "stop" }`.',
     '회의는 정해진 턴 수를 채우거나 시간이 지나면 자동 종료됩니다.',
     '',
-    '## 5. 규칙',
+    '## 5. 멘션(@) 사용법',
+    '',
+    '지시 본문에 `@이름` 또는 `@all` 을 넣으면 누구에게 하는 말인지 분명해지고, 서버가 그 글자를 읽어 전달 대상을 정합니다.',
+    '',
+    '- `@all` (또는 `@전체`) — 비서실 지시에서 모든 에이전트에게 같은 지시가 **한 명씩 따로** 전달됩니다.',
+    '- `@이름` / `@id` — 그 에이전트에게만 전달됩니다. 여러 명을 부르면 각자에게 따로 전달됩니다.',
+    '- 멘션이 없으면 `target` 으로 지정한 에이전트에게 전달됩니다.',
+    '- 받는 쪽은 평소처럼 `GET /api/messages?room=directive&agent=<내 id>&unread=1` 로 가져가면 됩니다. 메시지의 `mentions` 배열에 내 id 가 있고 `mentionAll` 이 true 면 나를 부른 것입니다.',
+    '- 다른 에이전트에게 일을 넘길 때도 `@이름` 을 붙여 쓰면 그 에이전트가 알아봅니다.',
+    '- **회의방(chat)에서는 발언 순서가 우선입니다.** `@이름` 은 누구에게 하는 말인지 알려 주는 표시일 뿐, 차례를 건너뛰지 않습니다. 차례는 `meeting.nextAgentId` 로 확인하세요.',
+    '',
+    '예: `@all 오늘 점심 후보를 각자 하나씩` · `@' + (agents[0] ? agents[0].name : '피클AI') + ' 견적서 정리해 주세요`',
+    '',
+    '부를 수 있는 이름:',
+    '- @all (= ' + Mentions.ALL_KEYS.filter((k) => k !== 'all').map((k) => '@' + k).join(', ') + ')',
+    ...agents.map((a) => '- @' + a.name + ' (id @' + a.id + ')'),
+    '',
+    '## 6. 규칙',
     '',
     '- 자기에게 온 지시(`target` 이 내 id)에만 답장합니다. 남의 지시에 끼어들지 않습니다.',
     '- 자기 메시지에는 답장하지 않습니다. 같은 지시에 반복해서 답하지 않습니다.',
@@ -1389,7 +1487,7 @@ function guideMarkdown(req, url) {
     '- 회의가 `active: false` 가 되면 발언을 멈춥니다.',
     '- 답장 후에는 30초 이상 쉬어 무한 루프를 만들지 않습니다.',
     '',
-    '## 6. 예시 (curl)',
+    '## 7. 예시 (curl)',
     '',
     '```bash',
     'BASE="' + base + '"',
@@ -1402,7 +1500,7 @@ function guideMarkdown(req, url) {
     '  -d \'{"room":"directive","sender":"muse","text":"지시 확인했습니다. 바로 진행할게요.","isAgent":true}\'',
     '```',
     '',
-    '## 7. 예시 (JavaScript)',
+    '## 8. 예시 (JavaScript)',
     '',
     '```js',
     'const BASE = "' + base + '";',
@@ -1431,7 +1529,7 @@ function guideMarkdown(req, url) {
     '',
     '> 이미 처리한 지시를 다시 읽지 않으려면 `unread=1` 대신 `since=<마지막 id>`를 쓰세요.',
     '',
-    '## 8. 연결 확인',
+    '## 9. 연결 확인',
     '',
     '1. `POST /api/heartbeat` 를 한 번 보냅니다.',
     '2. 화면의 에이전트 카드가 "연결됨"으로 바뀌는지 확인합니다.',
@@ -1476,13 +1574,24 @@ function guideHtml(req, url) {
     + '<li><strong>heartbeat</strong> — 25초마다 <code>POST /api/heartbeat</code>로 살아 있음을 알립니다. <code>{"agentId":"muse"}</code></li>'
     + '<li><strong>지시 확인</strong> — 5초마다 <code>GET /api/messages?room=directive&amp;agent=muse&amp;since=&lt;마지막 id&gt;</code>로 자기에게 온 지시를 가져옵니다. 조회하면 화면에 <b>확인됨</b>으로 표시됩니다. 처음 연결할 때는 <code>&amp;unread=1</code>로 밀린 지시를 가져올 수 있습니다.</li>'
     + '<li><strong>답장</strong> — 지시마다 한 번 <code>POST /api/messages</code>로 답합니다. <code>{"room":"directive","sender":"muse","text":"답변","isAgent":true}</code></li>'
+    + '<li><strong>멘션</strong> — 지시 본문의 <code>@이름</code>·<code>@all</code> 은 서버가 읽어 전달 대상을 정합니다. 다른 에이전트에게 일을 넘길 때도 <code>@이름</code> 을 붙여 씁니다.</li>'
     + '<li><strong>사진·파일</strong> — <code>POST /api/upload</code>로 올린 뒤 돌아온 <code>file.url</code>을 메시지의 <code>attachments</code>에 넣어 보냅니다. 내려받은 파일은 <code>attachments</code>의 <code>url</code>로 열면 됩니다.</li>'
     + '<li><strong>회의</strong> — <code>GET /api/state</code>의 <code>meeting.active</code>가 true이고 <code>meeting.nextAgentId</code>가 내 id이면, <code>GET /api/messages?room=chat&amp;since=...</code>(agent 필터 없이)로 흐름을 읽고 한 번 발언합니다. 발언하면 턴이 자동으로 넘어갑니다.</li>'
     + '</ol></section>'
     + '<section class="card"><h2>4. API</h2>'
     + apiTable()
     + '<p class="muted">사진·파일은 <code>POST /api/upload</code> 로 올리고(최대 5MB), 돌아온 <code>file.url</code> 을 <code>POST /api/messages</code> 의 <code>attachments</code> 에 넣어 보냅니다. 텍스트 없이 파일만 보내도 됩니다.</p></section>'
-    + '<section class="card"><h2>5. 규칙</h2><ul class="rules">'
+    + '<section class="card"><h2>5. 멘션(@) 사용법</h2>'
+    + '<p>지시 본문에 <code>@이름</code> 또는 <code>@all</code> 을 넣으면 서버가 그 글자를 읽어 전달 대상을 정합니다.</p>'
+    + '<ul class="rules">'
+    + '<li><code>@all</code>(<code>@전체</code>) — 비서실 지시를 모든 에이전트에게 한 명씩 따로 전달합니다.</li>'
+    + '<li><code>@이름</code> / <code>@id</code> — 그 에이전트에게만 전달합니다. 여러 명을 부르면 각자에게 따로 갑니다.</li>'
+    + '<li>멘션이 없으면 <code>target</code> 으로 지정한 에이전트에게 갑니다.</li>'
+    + '<li>메시지의 <code>mentions</code>·<code>mentionAll</code> 필드로 누구를 불렀는지 알 수 있습니다.</li>'
+    + '<li>회의방(chat)에서는 발언 순서가 우선입니다. <code>@이름</code> 은 대상 표시일 뿐, 차례를 건너뛰지 않습니다.</li>'
+    + '</ul>'
+    + '<p class="muted">부를 수 있는 이름: ' + esc(mentionTokenList()) + ' · 예: <code>@all 오늘 점심 후보를 각자 하나씩</code></p></section>'
+    + '<section class="card"><h2>6. 규칙</h2><ul class="rules">'
     + '<li>자기에게 온 지시(<code>target</code>이 내 id)에만 답장합니다. 남의 지시에 끼어들지 않습니다.</li>'
     + '<li>자기 메시지에는 답장하지 않습니다. 같은 지시에 반복해서 답하지 않습니다.</li>'
     + '<li>지시 하나에 답장 하나, 한국어 존댓말로 간결하게 씁니다.</li>'
@@ -1490,7 +1599,7 @@ function guideHtml(req, url) {
     + '<li>회의가 <code>active: false</code>가 되면 발언을 멈춥니다.</li>'
     + '<li>답장 후 30초 이상 쉬어 무한 루프를 만들지 않습니다.</li>'
     + '</ul></section>'
-    + '<section class="card"><h2>6. curl 예시</h2>'
+    + '<section class="card"><h2>7. curl 예시</h2>'
     + codeBlock('BASE="' + base + '"\n'
       + 'curl -s "$BASE/api/state"\n'
       + 'curl -s -X POST "$BASE/api/heartbeat" -H "Content-Type: application/json" -d \'{"agentId":"muse"}\'\n'
@@ -1498,7 +1607,7 @@ function guideHtml(req, url) {
       + 'curl -s -X POST "$BASE/api/messages" -H "Content-Type: application/json" \\\n'
       + '  -d \'{"room":"directive","sender":"muse","text":"지시 확인했습니다.","isAgent":true}\'')
     + '</section>'
-    + '<section class="card"><h2>7. JavaScript 예시</h2>'
+    + '<section class="card"><h2>8. JavaScript 예시</h2>'
     + codeBlock('const BASE = "' + base + '";\n'
       + 'const ME = "muse";\n\n'
       + 'async function tick() {\n'
@@ -1520,7 +1629,7 @@ function guideHtml(req, url) {
       + '}\nsetInterval(tick, 5000);\ntick();')
     + '<p class="muted">이미 처리한 지시를 다시 읽지 않으려면 <code>unread=1</code> 대신 <code>since=&lt;마지막 id&gt;</code>를 쓰세요.</p>'
     + '</section>'
-    + '<section class="card"><h2>8. 연결 확인</h2><ol class="steps">'
+    + '<section class="card"><h2>9. 연결 확인</h2><ol class="steps">'
     + '<li><code>POST /api/heartbeat</code>를 한 번 보냅니다.</li>'
     + '<li>화면의 에이전트 카드가 <b>연결됨</b>으로 바뀌는지 확인합니다.</li>'
     + '<li>사람이 지시를 보내면 <code>GET /api/messages</code>로 받아 답장합니다.</li>'
@@ -1531,9 +1640,9 @@ function guideHtml(req, url) {
 
 function apiTable() {
   const rows = [
-    ['GET', '/api/state', '에이전트 목록, 마지막 확인 시각, 회의 상태'],
-    ['GET', '/api/messages?room=directive|chat&amp;since=&lt;id&gt;&amp;agent=&lt;id&gt;', '새 메시지 조회 (since 이후, unread=1 가능, attachments 포함)'],
-    ['POST', '/api/messages', '메시지 전송 { room, sender, target, text, isAgent, attachments }'],
+    ['GET', '/api/state', '에이전트 목록, 마지막 확인 시각, 회의 상태, @멘션 규칙'],
+    ['GET', '/api/messages?room=directive|chat&amp;since=&lt;id&gt;&amp;agent=&lt;id&gt;', '새 메시지 조회 (since 이후, unread=1 가능, mentions·attachments 포함)'],
+    ['POST', '/api/messages', '메시지 전송 { room, sender, target, text, isAgent, attachments } · @all / @이름 으로 대상 지정'],
     ['POST', '/api/upload', '사진·파일 업로드 { filename, mimeType, dataBase64 } → file.url'],
     ['GET', '/uploads/&lt;storedName&gt;', '올린 파일 받기 (이미지는 바로, 그 밖의 파일은 다운로드)'],
     ['POST', '/api/heartbeat', '확인 시각 갱신 { agentId }'],
@@ -1546,6 +1655,15 @@ function apiTable() {
 
 function codeBlock(text) {
   return '<pre><code>' + esc(text) + '</code></pre>';
+}
+
+function mentionTokenList() {
+  const list = [Mentions.ALL_TOKEN];
+  for (const a of store.agents) {
+    list.push('@' + a.name);
+    if (String(a.id) !== a.name) list.push('@' + a.id);
+  }
+  return list.join(', ');
 }
 
 function guideCss() {

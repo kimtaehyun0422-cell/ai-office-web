@@ -5,6 +5,8 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+const Mentions = window.Mentions || null;
+
 const STORAGE = { tab: 'aiOffice.tab', agent: 'aiOffice.agent' };
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -23,6 +25,7 @@ const S = {
   keyWarned: false,
   turnChoice: null,
   agentSig: '',
+  mentionSig: '',
   pending: { directive: [], chat: [] }
 };
 
@@ -492,6 +495,7 @@ async function loadState() {
     ensureSelected();
     setServerPill(true, data.office && data.office.demo ? '데모 모드' : '서버 연결됨');
     renderAgentStrips();
+    renderMentionBars();
     renderChrome();
     renderMeetingBar();
   } catch (err) {
@@ -695,9 +699,14 @@ function renderMessages(room, force) {
     } else {
       const who = document.createElement('div');
       who.className = 'who';
-      who.textContent = room === 'directive'
-        ? (m.targetName || '에이전트') + '에게'
-        : '진행자';
+      const mentionNames = Array.isArray(m.mentionNames) ? m.mentionNames : [];
+      if (room === 'directive') {
+        if (m.mentionAll) who.textContent = '모든 에이전트에게';
+        else if (mentionNames.length) who.textContent = mentionNames.join(', ') + '에게';
+        else who.textContent = (m.targetName || '에이전트') + '에게';
+      } else {
+        who.textContent = '진행자';
+      }
       body.appendChild(who);
     }
 
@@ -707,7 +716,7 @@ function renderMessages(room, force) {
     const bubble = document.createElement('div');
     bubble.className = 'bubble';
     const attachments = Array.isArray(m.attachments) ? m.attachments : [];
-    if (m.text) bubble.textContent = m.text;
+    if (m.text) renderMentionText(bubble, m.text);
     if (attachments.length) {
       if (!m.text) bubble.classList.add('bare');
       bubble.appendChild(attachmentsBlock(attachments));
@@ -818,6 +827,252 @@ function renderMeetingBar() {
     : '에이전트는 자기 차례에만 발언해요. 진행자로 한마디 남길 수도 있어요.';
 }
 
+/* -------------------------------- @멘션 -------------------------------- */
+
+const mentionState = {
+  directive: { open: false, items: [], active: 0, start: 0, end: 0 },
+  chat: { open: false, items: [], active: 0, start: 0, end: 0 }
+};
+
+function mentionInput(room) {
+  return room === 'directive' ? $('#directiveInput') : $('#chatInput');
+}
+
+function mentionPop(room) {
+  return room === 'directive' ? $('#directiveMentionPop') : $('#chatMentionPop');
+}
+
+// @ 뒤에 넣을 수 있는 후보: @all + 등록된 에이전트
+function mentionItems() {
+  const items = [{
+    key: 'all', all: true, token: '@all', label: '@all', name: '전체',
+    sub: '모든 에이전트 부르기', emoji: '👥', color: '#7c5cf0'
+  }];
+  for (const agent of S.agents) {
+    items.push({
+      key: agent.id, all: false, token: '@' + agent.name, label: '@' + agent.name,
+      name: agent.name, sub: agent.role || 'AI 에이전트',
+      emoji: agent.emoji || '🤖', color: agent.color || '#7c5cf0'
+    });
+  }
+  return items;
+}
+
+function renderMentionBars() {
+  const sig = S.agents.map((a) => [a.id, a.name, a.emoji, a.color, a.role].join('~')).join('|');
+  if (sig === S.mentionSig) return;
+  S.mentionSig = sig;
+  for (const room of ['directive', 'chat']) {
+    const bar = room === 'directive' ? $('#directiveMentions') : $('#chatMentions');
+    if (!bar) continue;
+    bar.innerHTML = '';
+    for (const item of mentionItems()) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mention-chip' + (item.all ? ' all' : '');
+      btn.title = item.sub;
+      btn.setAttribute('aria-label', item.label + ' ' + item.sub);
+      const emoji = document.createElement('span');
+      emoji.className = 'mention-chip-emoji';
+      emoji.textContent = item.emoji;
+      emoji.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('b');
+      label.textContent = item.label;
+      btn.append(emoji, label);
+      btn.addEventListener('mousedown', (e) => e.preventDefault()); // 입력창 포커스 유지
+      btn.addEventListener('click', () => insertMentionAtCaret(room, item));
+      bar.appendChild(btn);
+    }
+  }
+}
+
+function insertMentionAtCaret(room, item) {
+  const inputEl = mentionInput(room);
+  if (!inputEl) return;
+  const value = inputEl.value;
+  const start = typeof inputEl.selectionStart === 'number' ? inputEl.selectionStart : value.length;
+  const end = typeof inputEl.selectionEnd === 'number' ? inputEl.selectionEnd : start;
+  let from = start;
+  let to = Math.max(start, end);
+  if (start === end && Mentions) {
+    const q = Mentions.queryAt(value, start);
+    if (q) { from = q.start; to = q.end; }
+  }
+  replaceWithMention(room, item, from, to);
+}
+
+function replaceWithMention(room, item, from, to) {
+  const inputEl = mentionInput(room);
+  if (!inputEl || !item) return;
+  if (Mentions) {
+    const res = Mentions.applyMention(inputEl.value, from, to, item.token);
+    inputEl.value = res.value;
+    inputEl.focus();
+    try { inputEl.setSelectionRange(res.caret, res.caret); } catch (_) { /* ignore */ }
+  } else {
+    const token = item.token + ' ';
+    const src = String(inputEl.value);
+    inputEl.value = src.slice(0, from) + token + src.slice(to);
+    inputEl.focus();
+  }
+  closeMentionPop(room);
+  if (updates[room]) updates[room]();
+}
+
+function closeMentionPop(room) {
+  const st = mentionState[room];
+  if (st) { st.open = false; st.items = []; st.active = 0; }
+  const pop = mentionPop(room);
+  if (pop) { pop.hidden = true; pop.innerHTML = ''; }
+}
+
+function positionMentionPop(room) {
+  const pop = mentionPop(room);
+  const inputEl = mentionInput(room);
+  if (!pop || !inputEl) return;
+  const rect = inputEl.getBoundingClientRect();
+  const width = Math.min(Math.max(Math.round(rect.width), 240), 380);
+  const left = Math.max(8, Math.min(Math.round(rect.left), window.innerWidth - width - 8));
+  pop.style.width = width + 'px';
+  pop.style.left = left + 'px';
+  pop.style.bottom = 'auto';
+  const height = pop.offsetHeight || 0;
+  let top = rect.top - height - 8;
+  if (top < 8) top = Math.min(rect.bottom + 8, window.innerHeight - height - 8);
+  pop.style.top = Math.max(8, top) + 'px';
+}
+
+function renderMentionPop(room) {
+  const st = mentionState[room];
+  const pop = mentionPop(room);
+  if (!st || !pop) return;
+  pop.innerHTML = '';
+  st.items.forEach((item, index) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'mention-item' + (index === st.active ? ' active' : '');
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', index === st.active ? 'true' : 'false');
+
+    const ava = document.createElement('span');
+    ava.className = 'mention-ava';
+    ava.style.background = hexToRgba(item.color, 0.14);
+    ava.style.color = item.color;
+    ava.textContent = item.emoji;
+
+    const meta = document.createElement('span');
+    meta.className = 'mention-meta';
+    const label = document.createElement('b');
+    label.textContent = item.label;
+    const sub = document.createElement('small');
+    sub.textContent = item.sub;
+    meta.append(label, sub);
+
+    row.append(ava, meta);
+    row.addEventListener('mousedown', (e) => e.preventDefault());
+    row.addEventListener('click', () => replaceWithMention(room, item, st.start, st.end));
+    pop.appendChild(row);
+  });
+  const foot = document.createElement('div');
+  foot.className = 'mention-foot';
+  foot.textContent = '↑↓ 이동 · Enter 넣기 · Esc 닫기';
+  pop.appendChild(foot);
+  pop.hidden = false;
+  positionMentionPop(room);
+}
+
+function updateMentionPop(room) {
+  if (!Mentions) return;
+  const inputEl = mentionInput(room);
+  if (!inputEl) return;
+  const q = Mentions.queryAt(inputEl.value, inputEl.selectionStart);
+  if (!q) { closeMentionPop(room); return; }
+  const needle = String(q.query || '').toLowerCase();
+  const items = mentionItems().filter((item) => {
+    if (!needle) return true;
+    return item.name.toLowerCase().indexOf(needle) >= 0
+      || String(item.key || '').toLowerCase().indexOf(needle) >= 0
+      || (item.all && 'all 전체 모두 everyone'.indexOf(needle) >= 0);
+  });
+  if (!items.length) { closeMentionPop(room); return; }
+  const st = mentionState[room];
+  const sig = items.map((x) => x.key).join('|');
+  const same = st.open && st.sig === sig;
+  st.items = items;
+  st.sig = sig;
+  st.start = q.start;
+  st.end = q.end;
+  st.open = true;
+  if (!same) st.active = 0;
+  if (st.active >= items.length) st.active = 0;
+  renderMentionPop(room);
+}
+
+// 입력창 키보드: 자동완성이 열려 있으면 먼저 그것을 다룹니다.
+function handleMentionKey(room, e) {
+  if (e.isComposing || e.keyCode === 229) return false;
+  const st = mentionState[room];
+  if (!st || !st.open || !st.items.length) return false;
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    st.active = (st.active + 1) % st.items.length;
+    renderMentionPop(room);
+    return true;
+  }
+  if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    st.active = (st.active - 1 + st.items.length) % st.items.length;
+    renderMentionPop(room);
+    return true;
+  }
+  if (e.key === 'Enter' || e.key === 'Tab') {
+    e.preventDefault();
+    const item = st.items[st.active] || st.items[0];
+    replaceWithMention(room, item, st.start, st.end);
+    return true;
+  }
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeMentionPop(room);
+    return true;
+  }
+  return false;
+}
+
+function bindMention(room) {
+  const inputEl = mentionInput(room);
+  if (!inputEl) return;
+  inputEl.addEventListener('input', (e) => {
+    if (e && e.isComposing) return;
+    updateMentionPop(room);
+  });
+  inputEl.addEventListener('click', () => updateMentionPop(room));
+  inputEl.addEventListener('keyup', (e) => {
+    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].indexOf(e.key) >= 0) updateMentionPop(room);
+  });
+  inputEl.addEventListener('blur', () => setTimeout(() => closeMentionPop(room), 150));
+}
+
+// 말풍선 안의 @멘션을 눈에 띄게 표시합니다. (원문 글자는 그대로)
+function renderMentionText(el, text) {
+  const src = String(text || '');
+  if (!Mentions) {
+    el.textContent = src;
+    return;
+  }
+  const segments = Mentions.splitSegments(src, S.agents);
+  for (const seg of segments) {
+    if (seg.type === 'mention') {
+      const span = document.createElement('span');
+      span.className = 'mention' + (seg.all ? ' all' : '');
+      span.textContent = seg.text;
+      el.appendChild(span);
+    } else if (seg.text) {
+      el.appendChild(document.createTextNode(seg.text));
+    }
+  }
+}
+
 /* -------------------------------- actions -------------------------------- */
 
 function bindComposer(inputEl, sendEl, counterEl, room) {
@@ -837,6 +1092,7 @@ function bindComposer(inputEl, sendEl, counterEl, room) {
 
   inputEl.addEventListener('input', update);
   inputEl.addEventListener('keydown', (e) => {
+    if (handleMentionKey(room, e)) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       inputEl.closest('form').requestSubmit();
@@ -889,7 +1145,17 @@ async function sendMessage(room) {
     const chat = room === 'directive' ? $('#directiveChat') : $('#chatChat');
     chat.scrollTop = chat.scrollHeight;
     if (room === 'directive') {
-      toast(agent.name + josa(agent.name, '이', '가') + (attachments.length ? ' 새 사진·파일과 지시를 확인하면 답장해요.' : ' 새 지시를 확인하면 답장해요.'));
+      const mentionInfo = Mentions ? Mentions.parseMentions(text, S.agents) : null;
+      const names = mentionInfo
+        ? S.agents.filter((a) => mentionInfo.all || mentionInfo.ids.indexOf(a.id) >= 0).map((a) => a.name)
+        : [];
+      if (names.length > 1) {
+        toast(names.join(', ') + '에게 보냈어요. 각자 확인하고 답장해요.');
+      } else if (names.length === 1) {
+        toast(names[0] + josa(names[0], '이', '가') + (attachments.length ? ' 새 사진·파일과 지시를 확인하면 답장해요.' : ' 새 지시를 확인하면 답장해요.'));
+      } else {
+        toast(agent.name + josa(agent.name, '이', '가') + (attachments.length ? ' 새 사진·파일과 지시를 확인하면 답장해요.' : ' 새 지시를 확인하면 답장해요.'));
+      }
     }
   } catch (err) {
     toast(err.message);
@@ -1162,6 +1428,8 @@ function setTab(tab, silent) {
   });
   $('#panel-directive').hidden = S.tab !== 'directive';
   $('#panel-chat').hidden = S.tab !== 'chat';
+  closeMentionPop('directive');
+  closeMentionPop('chat');
 
   const container = S.tab === 'directive' ? $('#directiveChat') : $('#chatChat');
   if (container) container.scrollTop = container.scrollHeight;
@@ -1177,6 +1445,7 @@ function setTab(tab, silent) {
 
 function renderAll() {
   renderAgentStrips();
+  renderMentionBars();
   renderChrome();
   renderMeetingBar();
   renderMessages('directive', true);
@@ -1212,6 +1481,18 @@ function init() {
 
   bindAttach('directive');
   bindAttach('chat');
+
+  if (Mentions) {
+    bindMention('directive');
+    bindMention('chat');
+    const repos = () => {
+      for (const room of ['directive', 'chat']) {
+        if (mentionState[room].open) positionMentionPop(room);
+      }
+    };
+    window.addEventListener('resize', repos);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', repos);
+  }
 
   bindPaste($('#panel-directive'), 'directive');
   bindPaste($('#panel-chat'), 'chat');

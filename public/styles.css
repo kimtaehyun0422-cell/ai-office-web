@@ -752,6 +752,134 @@ main {
 
 .chip .chip-x:hover { background: #cfd6de; }
 
+/* --- @멘션 (간편 버튼 · 자동완성 · 하이라이트) --- */
+
+.mention-bar {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 0 2px 7px;
+  scrollbar-width: none;
+}
+
+.mention-bar::-webkit-scrollbar { display: none; }
+
+.mention-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px 4px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.mention-chip:hover {
+  border-color: #b9a8ff;
+  background: var(--accent-soft);
+  color: #5b3fd6;
+}
+
+.mention-chip.all {
+  background: var(--accent-soft);
+  border-color: #ddd2ff;
+  color: #5b3fd6;
+}
+
+.mention-chip-emoji { font-size: 12px; }
+.mention-chip b { font-weight: 700; }
+
+.mention-pop {
+  position: fixed;
+  z-index: 60;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 14px 36px rgba(23, 32, 48, 0.16);
+}
+
+.mention-pop[hidden] { display: none; }
+
+.mention-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+}
+
+.mention-item.active { background: var(--accent-soft); }
+
+.mention-ava {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+}
+
+.mention-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.mention-meta b { font-size: 12.5px; font-weight: 700; }
+
+.mention-meta small {
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mention-foot {
+  padding: 6px 8px 2px;
+  font-size: 10px;
+  color: #a9b1bb;
+  text-align: right;
+}
+
+/* 말풍선 안 @멘션 하이라이트 */
+
+.bubble .mention {
+  padding: 1px 4px;
+  margin: 0 1px;
+  border-radius: 6px;
+  background: rgba(124, 92, 240, 0.16);
+  color: #5b3fd6;
+  font-weight: 700;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.msg.user .bubble .mention {
+  background: rgba(90, 60, 200, 0.15);
+  color: #43289f;
+}
+
+.bubble .mention.all {
+  background: rgba(18, 160, 92, 0.16);
+  color: #0c7a48;
+}
+
 /* --- 말풍선 안의 첨부 --- */
 
 .attachments {
@@ -1325,6 +1453,9 @@ main {
   .composer-box { padding: 2px 8px 2px 2px; }
   .attach-btn { width: 30px; height: 30px; margin-bottom: 6px; font-size: 15px; }
   .composer-chips { padding: 0 2px 6px; }
+  .mention-bar { padding: 0 2px 6px; gap: 5px; }
+  .mention-chip { padding: 3px 8px 3px 5px; font-size: 11px; }
+  .mention-pop { max-height: 200px; }
   .chip { max-width: 150px; }
   .chip .chip-name { max-width: 78px; }
   .att-img { max-width: 200px; }

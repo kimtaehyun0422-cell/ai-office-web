@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#ffffff">
   <title>AI 오피스</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=5">
+  <link rel="stylesheet" href="/styles.css?v=6">
 </head>
 <body>
   <div class="app">
@@ -56,6 +56,8 @@
 
         <form class="composer" id="directiveForm" autocomplete="off">
           <div class="composer-chips" id="directiveChips" hidden></div>
+          <div class="mention-bar" id="directiveMentions" role="group" aria-label="멘션 넣기"></div>
+          <div class="mention-pop" id="directiveMentionPop" role="listbox" aria-label="멘션할 에이전트 선택" hidden></div>
           <div class="composer-box">
             <button type="button" class="attach-btn" id="directiveAttach" aria-label="사진 또는 파일 첨부" title="사진/파일 첨부 (붙여넣기·드래그도 가능)">
               <span aria-hidden="true">📎</span>
@@ -66,7 +68,7 @@
           </div>
           <div class="composer-foot">
             <span class="counter"><b id="directiveCount">0</b> / 4000</span>
-            <span class="composer-note">Enter 전송 · Shift+Enter 줄바꿈 · 사진은 Ctrl+V / 드래그</span>
+            <span class="composer-note">Enter 전송 · @ 로 부르기 · 사진은 Ctrl+V / 드래그</span>
           </div>
         </form>
       </section>
@@ -110,6 +112,8 @@
 
         <form class="composer" id="chatForm" autocomplete="off">
           <div class="composer-chips" id="chatChips" hidden></div>
+          <div class="mention-bar" id="chatMentions" role="group" aria-label="멘션 넣기"></div>
+          <div class="mention-pop" id="chatMentionPop" role="listbox" aria-label="멘션할 에이전트 선택" hidden></div>
           <div class="composer-box">
             <button type="button" class="attach-btn" id="chatAttach" aria-label="사진 또는 파일 첨부" title="사진/파일 첨부 (붙여넣기·드래그도 가능)">
               <span aria-hidden="true">📎</span>
@@ -120,7 +124,7 @@
           </div>
           <div class="composer-foot">
             <span class="counter"><b id="chatCount">0</b> / 4000</span>
-            <span class="composer-note">Enter 전송 · Shift+Enter 줄바꿈 · 사진은 Ctrl+V / 드래그</span>
+            <span class="composer-note">Enter 전송 · @ 로 부르기 · 사진은 Ctrl+V / 드래그</span>
           </div>
         </form>
       </section>
@@ -176,6 +180,7 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/app.js?v=5"></script>
+  <script src="/mentions.js?v=6"></script>
+  <script src="/app.js?v=6"></script>
 </body>
 </html>
