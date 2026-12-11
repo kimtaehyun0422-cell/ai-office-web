@@ -62,7 +62,8 @@ function startServer(port, extraEnv) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-office-test-'));
   const logs = [];
   const child = spawn(process.execPath, [SERVER], {
-    env: Object.assign({}, process.env, { PORT: String(port), OFFICE_DATA: dataDir }, extraEnv || {}),
+    // GEMINI_API_KEY 를 비워 두어 기본 에이전트 2명 기준으로 검사합니다.
+    env: Object.assign({}, process.env, { PORT: String(port), OFFICE_DATA: dataDir, GEMINI_API_KEY: '' }, extraEnv || {}),
     stdio: ['ignore', 'pipe', 'pipe']
   });
   child.stdout.on('data', (d) => logs.push(String(d)));
@@ -247,6 +248,37 @@ async function mainSuite() {
 
     r = await api('/api/unknown');
     ok(r.status === 404 && r.json && r.json.error, '없는 API 주소는 JSON 404');
+
+    /* ---------------- 말풍선 하나 지우기 (DELETE /api/messages/:id) ---------------- */
+
+    r = await api('/api/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ room: 'directive', sender: 'user', target: 'muse', text: '지울 말풍선입니다.', isAgent: false })
+    });
+    const delId = r.json && r.json.message && r.json.message.id;
+    r = await api('/api/messages/' + delId, { method: 'DELETE' });
+    ok(r.status === 200 && r.json.ok === true && r.json.deleted.id === delId, 'DELETE /api/messages/:id → 말풍선 하나 삭제');
+    ok(r.json && r.json.room === 'directive' && typeof r.json.remaining === 'number', '삭제 응답에 방과 남은 개수가 담김');
+
+    r = await api('/api/messages?room=directive&limit=200');
+    ok(!r.json.messages.some((m) => m.id === delId), '지운 메시지는 목록에서 사라짐');
+
+    r = await api('/api/messages/' + delId, { method: 'DELETE' });
+    ok(r.status === 404 && r.json.error.code === 'MESSAGE_NOT_FOUND', '이미 지운 id 를 또 지우면 404');
+
+    r = await api('/api/messages/999999', { method: 'DELETE' });
+    ok(r.status === 404 && r.json.error.code === 'MESSAGE_NOT_FOUND', '없는 메시지 id → 404');
+
+    r = await api('/api/messages/abc', { method: 'DELETE' });
+    ok(r.status === 400 && r.json.error.code === 'INVALID_ID', '숫자가 아닌 id → 400');
+
+    // 에이전트 답장 말풍선도 지울 수 있음
+    r = await api('/api/messages?room=directive&limit=200');
+    const agentMsg = (r.json.messages || []).find((m) => m.isAgent);
+    ok(!!agentMsg, '지울 에이전트 답장이 있음');
+    r = await api('/api/messages/' + agentMsg.id, { method: 'DELETE' });
+    ok(r.status === 200 && r.json.deleted.id === agentMsg.id, '에이전트 답장도 하나씩 삭제 가능');
 
     /* ---------------- 사진·파일 첨부 ---------------- */
 

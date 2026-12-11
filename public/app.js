@@ -735,6 +735,11 @@ function renderMessages(room, force) {
         read.textContent = m.read ? '확인됨' : '전송됨';
         stamp.appendChild(read);
       }
+    }
+
+    stamp.appendChild(deleteButton(m, room));
+
+    if (isUser) {
       line.append(stamp, bubble);
     } else {
       line.append(bubble, stamp);
@@ -763,6 +768,65 @@ function systemMessage(m) {
   pill.textContent = m.text;
   row.appendChild(pill);
   return row;
+}
+
+/* ----------------------------- 말풍선 하나 지우기 ----------------------------- */
+
+// 말풍선 옆의 작은 ✕ 버튼. 한 번 누르면 '삭제?' 로 바뀌고, 한 번 더 누르면 지웁니다.
+function deleteButton(m, room) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'msg-del';
+  button.dataset.id = String(m.id);
+  button.dataset.armed = '';
+  button.textContent = '✕';
+  button.title = '이 메시지 삭제';
+  button.setAttribute('aria-label', '이 메시지 삭제');
+  button.addEventListener('click', () => armDeleteMessage(button, m, room));
+  return button;
+}
+
+function armDeleteMessage(button, message, room) {
+  if (button.dataset.armed === '1') {
+    clearTimeout(Number(button.dataset.timer) || 0);
+    button.dataset.armed = '';
+    deleteMessage(message, room, button);
+    return;
+  }
+  button.dataset.armed = '1';
+  button.classList.add('armed');
+  button.textContent = '삭제?';
+  button.title = '한 번 더 누르면 지워요';
+  button.setAttribute('aria-label', '한 번 더 누르면 이 메시지를 지웁니다');
+  clearTimeout(Number(button.dataset.timer) || 0);
+  const timer = setTimeout(() => {
+    button.dataset.timer = '';
+    if (!button.isConnected || button.dataset.armed !== '1') return;
+    button.dataset.armed = '';
+    button.classList.remove('armed');
+    button.textContent = '✕';
+    button.title = '이 메시지 삭제';
+    button.setAttribute('aria-label', '이 메시지 삭제');
+  }, 3000);
+  button.dataset.timer = String(timer);
+}
+
+async function deleteMessage(message, room, button) {
+  button.disabled = true;
+  button.classList.remove('armed');
+  button.textContent = '…';
+  try {
+    await api('/api/messages/' + message.id, { method: 'DELETE' });
+    S.msgs[room] = (S.msgs[room] || []).filter((m) => m.id !== message.id);
+    S.sig[room] = '';
+    renderMessages(room, true);
+    toast('메시지를 지웠어요.');
+  } catch (err) {
+    button.disabled = false;
+    button.textContent = '✕';
+    toast(err.message);
+    if (err.message && err.message.indexOf('없습니다') >= 0) loadMessages(room);
+  }
 }
 
 function emptyState(room) {

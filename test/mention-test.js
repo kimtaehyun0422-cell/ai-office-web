@@ -66,7 +66,8 @@ function startServer(port, dataDir, extraEnv) {
   const dir = dataDir || fs.mkdtempSync(path.join(os.tmpdir(), 'ai-office-mention-'));
   const logs = [];
   const child = spawn(process.execPath, [SERVER], {
-    env: Object.assign({}, process.env, { PORT: String(port), OFFICE_DATA: dir }, extraEnv || {}),
+    // GEMINI_API_KEY 를 비워 두어 기본 에이전트 2명 기준으로 검사합니다.
+    env: Object.assign({}, process.env, { PORT: String(port), OFFICE_DATA: dir, GEMINI_API_KEY: '' }, extraEnv || {}),
     stdio: ['ignore', 'pipe', 'pipe']
   });
   child.stdout.on('data', (d) => logs.push(String(d)));

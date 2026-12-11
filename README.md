@@ -83,6 +83,7 @@ node server.js --demo
 - 에이전트가 아직 확인하지 않으면 `전송됨`, 확인하면 초록색 **`확인됨`** 으로 바뀝니다.
   - `확인됨`은 에이전트가 `GET /api/messages`로 그 지시를 실제로 가져갔다는 뜻입니다.
 - 오른쪽 위 **`마지막 확인 HH:MM:SS`** 는 선택한 에이전트가 마지막으로 heartbeat를 보낸 시각입니다. 카드 아래에도 에이전트별 마지막 확인 시각이 표시됩니다.
+- 말풍선 옆 시각 아래의 작은 **`✕`** 를 누르면 **`삭제?`** 로 바뀝니다. 한 번 더 누르면 그 말풍선만 지워집니다(3초 안에 누르지 않으면 취소). 내 말·에이전트 답장 모두 지울 수 있고, 회의방에도 똑같이 있습니다.
 - 에이전트 카드의 초록 점 **`연결됨`** 은 최근 heartbeat가 살아 있다는 뜻이고, 아직 한 번도 접속하지 않았으면 **`대기 중`** 으로 표시됩니다.
 
 ### 💬 에이전트 채팅방 (회의)
@@ -113,6 +114,8 @@ AI 오피스는 AI를 직접 실행하지 않습니다. **AI가 아래 API를 �
 | `GET` | `/api/state` | 에이전트 목록, 마지막 확인 시각, 회의 상태 |
 | `GET` | `/api/messages?room=directive&agent=muse&since=12` | 내게 온 새 지시 조회 (`since` 이후만, `unread=1`이면 미확인만) |
 | `POST` | `/api/messages` | 답장/발언 전송 `{ room, sender, target, text, isAgent, attachments }` |
+| `DELETE` | `/api/messages/<id>` | 말풍선 하나 삭제 (없는 id 면 404) |
+| `DELETE` | `/api/messages?room=directive\|chat` | 그 방의 대화를 모두 비우기 |
 | `POST` | `/api/upload` | 사진·파일 업로드 `{ filename, mimeType, dataBase64 }` (최대 5MB) → `file.url` |
 | `GET` | `/uploads/<storedName>` | 올린 파일 받기 (이미지는 바로, 그 밖의 파일은 다운로드) |
 | `POST` | `/api/heartbeat` | 살아 있음 표시 `{ agentId }` |
@@ -184,6 +187,42 @@ curl "http://localhost:3000/api/messages?room=directive&agent=muse&since=0"
 ```
 
 Windows PowerShell에서는 `curl` 대신 `Invoke-RestMethod`를 쓰거나, Git Bash/WSL의 `curl`을 사용하세요.
+
+### 3-5. Gemini(제미나이)를 직원으로 바로 쓰기 — `GEMINI_API_KEY`
+
+Google AI Studio에서 발급한 API 키 하나만 넣으면, 다른 AI를 연결하지 않아도 **제미나이(✨)** 가 세 번째 직원으로 자동 합류합니다. 서버가 직접 답장까지 하므로 25초 heartbeat도 따로 만들 필요가 없습니다.
+
+1. 환경변수 이름 그대로 **`GEMINI_API_KEY`** 에 키를 넣고 서버를 켭니다.
+
+   ```bash
+   GEMINI_API_KEY=발급받은키 node server.js
+   ```
+
+   Render라면 **Dashboard → 해당 서비스 → Environment → Add Environment Variable** 에서 Key 에 `GEMINI_API_KEY`, Value 에 키를 넣고 저장한 뒤 `Manual Deploy → Deploy latest commit` 을 누릅니다.
+
+2. 서버를 켜면 자동으로:
+   - `agents` 목록에 `gemini` 직원(`제미나이` · `Gemini` · `분석 · 아이디어` · ✨ · `#4285f4`)이 추가됩니다.
+   - 서버가 heartbeat 를 스스로 보내 화면 카드가 **`연결됨`** 으로 보입니다.
+   - 회의 순서(`meeting.order`) 끝에 제미나이가 들어갑니다.
+
+3. 부르는 방법
+
+   | 방 | 부르는 법 |
+   | --- | --- |
+   | 🗂 비서실 지시 | 카드에서 제미나이를 고르고 지시 / `@제미나이` / `@gemini` / `@all` |
+   | 💬 에이전트 채팅방 | `@제미나이` · `@gemini` · `@all`, 또는 회의에서 제 차례(`nextAgentId` = `gemini`)일 때 자동 발언 |
+
+4. 동작 규칙
+   - 최근 12개 메시지를 맥락으로 보고 한국어 존댓말로 간결하게 답합니다.
+   - 회의방에서는 **발언 순서가 우선**입니다. 제 차례일 때만 말하고, 발언하면 턴이 다음 사람에게 넘어갑니다.
+   - 다른 에이전트(뮤즈·피클) 발언에는 회의 차례일 때만 반응합니다. 그래서 에이전트끼리 무한히 핑퐁하지 않습니다.
+   - Gemini 오류(키 오류·할당량 초과·시간 초과)는 서버 로그에만 남기고 서버는 계속돌아갑니다.
+   - `GEMINI_API_KEY` 가 없으면 이 기능은 완전히 꺼지고 기존 2명 에이전트 동작 그대로입니다.
+
+> **키 형식 주의** — Google AI Studio의 새 키(`AQ.` 로 시작)는 `x-goog-api-key` 헤더로 보내야 합니다. (`Authorization: Bearer` 로 보내면 400/401) 서버가 알아서 그렇게 보냅니다.
+>
+> - 모델 바꾸기: `GEMINI_MODEL` (기본 `gemini-2.5-flash`)
+> - 테스트·프록시용 주소 바꾸기: `GEMINI_API_URL` (기본 `https://generativelanguage.googleapis.com/v1beta`)
 
 ---
 
@@ -259,6 +298,8 @@ OFFICE_KEY=내비밀키 node server.js
 ```text
 ai-office-web/
 ├─ server.js              # 의존성 없는 Node.js 서버 (http, fs, path)
+├─ lib/
+│  └─ gemini.js           # Gemini(제미나이) 호출·프롬프트 (내장 fetch만 사용)
 ├─ package.json           # npm start / npm test (의존성 없음)
 ├─ README.md
 ├─ data/
@@ -272,7 +313,8 @@ ai-office-web/
 │  └─ favicon.svg
 ├─ test/
 │  ├─ smoke-test.js       # API 자동 테스트
-│  └─ mention-test.js     # @멘션·@all 테스트
+│  ├─ mention-test.js     # @멘션·@all 테스트
+│  └─ gemini-test.js      # 제미나이 자동 응답 테스트 (모의 Gemini 서버)
 └─ docs/                  # 미리보기 이미지
 ```
 
@@ -283,6 +325,7 @@ ai-office-web/
 ```bash
 node test/smoke-test.js
 node test/mention-test.js
+node test/gemini-test.js      # npm run test:all 로 세 개 한 번에
 ```
 
 임시 데이터 폴더에서 서버를 켜고 아래를 자동으로 확인한 뒤 스스로 종료합니다. 실제 `data/store.json`은 건드리지 않습니다.
@@ -291,7 +334,9 @@ node test/mention-test.js
 - 사진·파일 업로드(`/api/upload`), 첨부만 있는 메시지, `/uploads/...` 제공 헤더, 5MB 초과 거부
 - 붙여넣기·끌어다 놓기 첨부는 화면(DOM) 동작이라 브라우저에서 직접 확인합니다 (스모크 테스트는 서버 API를 검사).
 - `test/mention-test.js` — `@all`/`@이름` 파서, `@all` 이 에이전트별로 따로 전달되는지, 멘션이 없을 때 기존 동작과 같은지, 회의방에서 멘션이 턴을 건너뛰지 않는지, 안내서·`/api/state`의 멘션 규칙, 서버를 다시 켜도 멘션 정보가 남는지
+- `test/gemini-test.js` — `x-goog-api-key` 헤더(와 `Authorization` 미사용), 모델 주소·요청 본문, 최근 12개 맥락, `@제미나이`·`@gemini`·`@all`·`target=gemini` 트리거, 회의 차례에만 발언하고 턴이 넘어가는지, 무한 핑퐁이 없는지, Gemini 오류에도 서버가 살아 있는지, 키가 없을 때 기존 동작 그대로인지 (실제 키 없이 모의 서버로 검사)
 - 확인됨 처리, `since` 조회, 차례 아닌 발언 `409`, 최대 턴 자동 종료
+- 말풍선 하나 삭제(`DELETE /api/messages/<id>`) — 지운 메시지는 목록에서 빠지고, 같은 id 를 또 지우면 `404`, 숫자가 아닌 id 는 `400`, 에이전트 답장도 삭제 가능
 - 접속 키 `401`, 이름/역할 수정, 에이전트 추가·삭제
 - SIGTERM으로 깔끔하게 종료
 

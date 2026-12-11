@@ -8,7 +8,9 @@
     "start": "node server.js",
     "demo": "node server.js --demo",
     "test": "node test/smoke-test.js",
-    "test:mentions": "node test/mention-test.js"
+    "test:mentions": "node test/mention-test.js",
+    "test:gemini": "node test/gemini-test.js",
+    "test:all": "node test/smoke-test.js && node test/mention-test.js && node test/gemini-test.js"
   },
   "engines": {
     "node": ">=18"

@@ -17,6 +17,8 @@ const path = require('path');
 const crypto = require('crypto');
 // 화면(public/app.js)과 같은 @멘션 규칙을 쓰기 위해 공용 모듈을 불러옵니다.
 const Mentions = require('./public/mentions.js');
+// Google Gemini 직원(제미나이) — 순수 fetch 로만 부릅니다. (외부 패키지 없음)
+const Gemini = require('./lib/gemini.js');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -29,6 +31,16 @@ const HOST = process.env.HOST || '0.0.0.0';
 const OFFICE_KEY = String(process.env.OFFICE_KEY || '').trim();
 const OFFICE_TZ = process.env.OFFICE_TZ || 'Asia/Seoul';
 const DEMO = process.argv.includes('--demo') || String(process.env.DEMO || '') === '1';
+
+// Gemini 직원 설정 (키가 없으면 기능이 조용히 꺼진 채 기존 동작 그대로)
+const GEMINI_API_KEY = String(process.env.GEMINI_API_KEY || '').trim();
+const GEMINI_MODEL = String(process.env.GEMINI_MODEL || '').trim() || Gemini.DEFAULT_MODEL;
+// 테스트·프록시용 주소 바꾸기. 비우면 Google 공식 주소를 씁니다.
+const GEMINI_API_URL = String(process.env.GEMINI_API_URL || '').trim() || Gemini.API_BASE;
+const GEMINI_TIMEOUT_MS = clampInt(process.env.GEMINI_TIMEOUT_MS, 2000, 60000, Gemini.DEFAULT_TIMEOUT_MS);
+const GEMINI_ENABLED = !!GEMINI_API_KEY;
+const GEMINI_CONTEXT = Gemini.CONTEXT_MESSAGES;
+const GEMINI_MAX_REPLY = 1500;
 
 const MAX_TEXT = 4000;
 const MAX_MESSAGES = 2000;
@@ -277,6 +289,188 @@ function saveStore(store) {
 }
 
 let store = loadStore();
+
+/* ------------------------------ Gemini 직원 ------------------------------ */
+
+// 키가 있을 때만 이 객체가 의미를 갖습니다. (없으면 자동 응답을 아예 열지 않음)
+const geminiClient = GEMINI_ENABLED
+  ? Gemini.createClient({ apiKey: GEMINI_API_KEY, model: GEMINI_MODEL, baseUrl: GEMINI_API_URL, timeoutMs: GEMINI_TIMEOUT_MS })
+  : null;
+
+// 한 번에 하나씩만 답하게 해서 같은 지시에 여러 번 답하는 일을 막습니다.
+const geminiState = { queue: [], busy: false, handled: new Set() };
+
+function geminiAgent() {
+  return store.agents.find((a) => a.id === Gemini.AGENT_ID) || null;
+}
+
+function geminiEnabledHere() {
+  return GEMINI_ENABLED && !!geminiAgent();
+}
+
+// 서버 시작 시 agents 목록에 제미나이를 넣고, 회의 순서에도 끼워 넣습니다.
+function ensureGeminiAgent() {
+  if (!GEMINI_ENABLED) return false;
+  let agent = geminiAgent();
+  let changed = false;
+  if (!agent) {
+    if (store.agents.length >= MAX_AGENTS) {
+      console.warn('[AI 오피스] 제미나이를 넣지 못했습니다. 에이전트가 이미 ' + MAX_AGENTS + '명입니다.');
+      return false;
+    }
+    agent = Object.assign({}, Gemini.AGENT, { lastSeen: nowIso() });
+    store.agents.push(agent);
+    changed = true;
+  }
+  if (!store.meeting.order.includes(agent.id)) {
+    store.meeting.order.push(agent.id);
+    if (store.meeting.active && !store.meeting.nextAgentId) {
+      store.meeting.nextAgentId = store.meeting.order[store.meeting.turnCount % store.meeting.order.length];
+    }
+    changed = true;
+  }
+  agent.lastSeen = nowIso();
+  if (changed) saveStore(store);
+  return true;
+}
+
+// 화면에서 '연결됨'으로 보이도록 heartbeat 를 스스로 유지합니다.
+function startGeminiHeartbeat() {
+  if (!GEMINI_ENABLED) return;
+  const beat = () => {
+    const agent = geminiAgent();
+    if (!agent) return;
+    agent.lastSeen = nowIso();
+    saveStore(store);
+  };
+  beat();
+  const timer = setInterval(beat, Math.max(10, DEFAULT_HEARTBEAT - 5) * 1000);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
+// 글 안에 @제미나이 · @gemini · @all 이 있는지 (@all 은 parseMentions 가 all 로 잡아 줍니다)
+function mentionsGemini(text) {
+  const agent = geminiAgent();
+  if (!agent) return false;
+  const info = Mentions.parseMentions(String(text || ''), [agent]);
+  return !!info.all || info.ids.includes(agent.id);
+}
+
+/**
+ * 제미나이에게 답을 시킵니다.
+ * mode: 'directive' (1:1 지시) · 'chat' (회의방 일반 멘션) · 'meeting' (회의 차례)
+ */
+function enqueueGeminiReply(item) {
+  if (!geminiEnabledHere() || !item) return false;
+  const key = item.triggerId ? String(item.triggerId) : '';
+  if (key && geminiState.handled.has(key)) return false;
+  if (key) {
+    geminiState.handled.add(key);
+    if (geminiState.handled.size > 500) geminiState.handled.clear();
+  }
+  geminiState.queue.push(item);
+  processGeminiQueue();
+  return true;
+}
+
+async function processGeminiQueue() {
+  if (geminiState.busy) return;
+  geminiState.busy = true;
+  try {
+    while (geminiState.queue.length) {
+      const item = geminiState.queue.shift();
+      try {
+        await replyAsGemini(item);
+      } catch (err) {
+        // 오류는 로그만 남기고 서버는 계속 돌아갑니다.
+        console.error('[AI 오피스] 제미나이 응답 실패:', err && err.message ? err.message : err);
+      }
+    }
+  } finally {
+    geminiState.busy = false;
+  }
+}
+
+async function replyAsGemini(item) {
+  const agent = geminiAgent();
+  if (!agent || !geminiClient) return false;
+
+  // 회의 차례는 부르는 사이에 바뀌었을 수 있어, 부르기 전에 한 번 더 확인합니다.
+  const isMeetingTurn = () => store.meeting.active && store.meeting.nextAgentId === agent.id;
+  if (item.mode === 'meeting' && !isMeetingTurn()) return false;
+
+  const room = item.room === 'chat' ? 'chat' : 'directive';
+  const recent = store.messages.filter((m) => m.room === room).slice(-GEMINI_CONTEXT);
+  const instruction = Gemini.INSTRUCTIONS[item.mode] || Gemini.INSTRUCTIONS[room] || Gemini.INSTRUCTIONS.directive;
+  const contents = Gemini.appendInstruction(Gemini.buildContents(recent, { limit: GEMINI_CONTEXT }), instruction);
+
+  const result = await geminiClient.generate({
+    contents,
+    systemPrompt: Gemini.SYSTEM_PROMPT,
+    temperature: item.mode === 'meeting' ? 0.8 : 0.6,
+    maxOutputTokens: 1024
+  });
+
+  const text = String(result && result.text ? result.text : '').trim().slice(0, GEMINI_MAX_REPLY);
+  if (!text) {
+    console.warn('[AI 오피스] 제미나이 응답이 비어 있어 건너뜁니다.');
+    return false;
+  }
+
+  // 답을 만드는 사이 회의가 끝났거나 차례가 넘어갔으면 늦은 답은 버립니다.
+  if (room === 'chat' && store.meeting.active && store.meeting.nextAgentId !== agent.id) return false;
+  if (item.mode === 'meeting' && !isMeetingTurn()) return false;
+
+  agent.lastSeen = nowIso();
+  const posted = addMessage({
+    room,
+    sender: agent.id,
+    senderName: agent.name,
+    target: room === 'directive' ? 'user' : null,
+    text,
+    isAgent: true
+  });
+
+  if (room === 'directive') markDirectiveRead(agent.id);
+  if (room === 'chat' && isMeetingTurn()) advanceMeetingTurn();
+  saveStore(store);
+
+  console.log('[AI 오피스] 제미나이 발언 #' + posted.id + ' (' + room + '/' + item.mode + ')');
+  return true;
+}
+
+// 사용자가 보낸 메시지에서 제미나이를 부른 경우
+function triggerGeminiFromUser(room, created, text) {
+  if (!geminiEnabledHere() || !Array.isArray(created) || !created.length) return;
+  const trigger = created[0];
+
+  if (room === 'directive') {
+    // target 이 제미나이거나, @제미나이/@gemini/@all 로 지시한 경우 (@all 은 제미나이 몫이 따로 생깁니다)
+    if (!created.some((m) => m.target === Gemini.AGENT_ID)) return;
+    enqueueGeminiReply({ room: 'directive', mode: 'directive', triggerId: trigger.id, text });
+    return;
+  }
+
+  // 회의방: 진행 중인 회의에서는 발언 순서가 우선입니다.
+  if (store.meeting.active) {
+    if (store.meeting.nextAgentId === Gemini.AGENT_ID) {
+      enqueueGeminiReply({ room: 'chat', mode: 'meeting', triggerId: trigger.id, text });
+    }
+    return;
+  }
+  if (!mentionsGemini(text)) return;
+  enqueueGeminiReply({ room: 'chat', mode: 'chat', triggerId: trigger.id, text });
+}
+
+// 다른 에이전트의 발언에는 회의 차례일 때만 반응합니다. (에이전트끼리 무한 핑퐁 방지)
+function triggerGeminiFromAgent(room, senderId, messageId) {
+  if (!geminiEnabledHere() || room !== 'chat') return;
+  if (senderId === Gemini.AGENT_ID) return;
+  if (!store.meeting.active || store.meeting.nextAgentId !== Gemini.AGENT_ID) return;
+  enqueueGeminiReply({ room: 'chat', mode: 'meeting', triggerId: messageId, text: '' });
+}
+
+if (GEMINI_ENABLED) ensureGeminiAgent();
 
 /* ------------------------------ 공통 도우미 ------------------------------ */
 
@@ -566,6 +760,19 @@ function finishMeeting(reason) {
   return true;
 }
 
+// 에이전트가 회의방에 한 번 발언한 뒤의 순서 처리 (사람이 보낸 /api/messages 와 제미나이가 같이 씁니다)
+function advanceMeetingTurn() {
+  const mt = store.meeting;
+  if (!mt.active) return { meetingEnded: false, nextAgentId: null };
+  mt.turnCount += 1;
+  if (mt.turnCount >= mt.maxTurns) {
+    finishMeeting('최대 ' + mt.maxTurns + '턴을 마쳐 회의가 자동 종료되었습니다.');
+    return { meetingEnded: true, nextAgentId: null };
+  }
+  mt.nextAgentId = mt.order[mt.turnCount % mt.order.length];
+  return { meetingEnded: false, nextAgentId: mt.nextAgentId };
+}
+
 function normalize() {
   let changed = false;
   const mt = store.meeting;
@@ -604,7 +811,13 @@ function publicState() {
       pollSeconds: store.settings.pollSeconds,
       timeZone: OFFICE_TZ,
       demo: DEMO,
-      keyRequired: !!OFFICE_KEY
+      keyRequired: !!OFFICE_KEY,
+      gemini: {
+        enabled: geminiEnabledHere(),
+        model: GEMINI_MODEL,
+        agentId: Gemini.AGENT_ID,
+        keyConfigured: GEMINI_ENABLED
+      }
     },
     agents: store.agents.map((a) => agentView(a, at)),
     meeting: meetingView(),
@@ -797,6 +1010,11 @@ async function handle(req, res) {
     store.messages = store.messages.filter((m) => m.room !== room);
     saveStore(store);
     return sendJson(res, 200, { ok: true, room, deleted: before - store.messages.length });
+  }
+
+  // 말풍선 하나씩 삭제: DELETE /api/messages/<id>
+  if (pathname.startsWith('/api/messages/') && method === 'DELETE') {
+    return deleteMessage(res, pathname);
   }
 
   if (pathname === '/api/heartbeat' && method === 'POST') {
@@ -1029,18 +1247,18 @@ async function postMessage(req, res) {
   let meetingEnded = false;
   let nextAgentId = null;
   if (room === 'chat' && isAgent && store.meeting.active) {
-    const mt = store.meeting;
-    mt.turnCount += 1;
-    if (mt.turnCount >= mt.maxTurns) {
-      finishMeeting('최대 ' + mt.maxTurns + '턴을 마쳐 회의가 자동 종료되었습니다.');
-      meetingEnded = true;
-    } else {
-      mt.nextAgentId = mt.order[mt.turnCount % mt.order.length];
-      nextAgentId = mt.nextAgentId;
-    }
+    const turn = advanceMeetingTurn();
+    meetingEnded = turn.meetingEnded;
+    nextAgentId = turn.nextAgentId;
   }
 
   saveStore(store);
+
+  // 제미나이 자동 응답 (사용자가 부른 경우 / 다른 에이전트 발언에 회의 차례인 경우)
+  if (GEMINI_ENABLED) {
+    if (!isAgent) triggerGeminiFromUser(room, created, text);
+    else if (room === 'chat') triggerGeminiFromAgent(room, senderId, msg.id);
+  }
 
   const agent = store.agents.find((a) => a.id === senderId);
   return sendJson(res, 200, {
@@ -1058,6 +1276,30 @@ async function postMessage(req, res) {
     nextAgentId,
     nextAgentName: nextAgentId ? agentName(nextAgentId) : null,
     agent: agent ? agentView(agent, nowMs()) : null
+  });
+}
+
+/* ----------------------------- 메시지 하나 삭제 ----------------------------- */
+
+// DELETE /api/messages/<id> — 말풍선 하나를 지웁니다. (없는 id 면 404)
+function deleteMessage(res, pathname) {
+  normalize();
+  const raw = String(pathname.slice('/api/messages/'.length) || '').trim();
+  if (!/^\d{1,12}$/.test(raw) || Number(raw) <= 0) {
+    return fail(res, 400, 'INVALID_ID', '지울 메시지 id(숫자)를 주소에 넣어 주세요. 예: /api/messages/12');
+  }
+  const id = Number(raw);
+  const index = store.messages.findIndex((m) => m.id === id);
+  if (index < 0) {
+    return fail(res, 404, 'MESSAGE_NOT_FOUND', '해당 id의 메시지가 없습니다. 이미 지웠을 수 있어요.');
+  }
+  const removed = store.messages.splice(index, 1)[0];
+  saveStore(store);
+  return sendJson(res, 200, {
+    ok: true,
+    deleted: { id: removed.id, room: removed.room },
+    room: removed.room,
+    remaining: store.messages.filter((m) => m.room === removed.room).length
   });
 }
 
@@ -1383,6 +1625,7 @@ function guideJson(req, url) {
     localOnly: isLocalBase(base),
     timeZone: OFFICE_TZ,
     agents: guideIntroAgents(),
+    autoRunAgents: GEMINI_ENABLED ? [Gemini.AGENT_ID] : [],
     mentions: mentionGuide(),
     polling: { heartbeatSeconds: DEFAULT_HEARTBEAT, recommendMessagePollSeconds: 5 },
     limits: { maxTextLength: MAX_TEXT, maxAgents: MAX_AGENTS, maxUploadBytes: MAX_UPLOAD_BYTES, maxAttachments: MAX_ATTACHMENTS },
@@ -1420,6 +1663,9 @@ function guideMarkdown(req, url) {
     '## 2. 참여할 에이전트',
     '',
     ...agentLines,
+    (GEMINI_ENABLED && store.agents.some((a) => a.id === Gemini.AGENT_ID)
+      ? '- 참고: 제미나이(`gemini`)는 이 서버가 직접 운영합니다. 따로 heartbeat 를 보내지 않아도 제 차례에 답합니다.'
+      : ''),
     '',
     '자기 id를 모르면 `GET /api/state` 의 agents 배열에서 이름으로 찾으세요. 아래 예시는 id 가 `muse` 인 경우입니다.',
     '',
@@ -1804,6 +2050,7 @@ function printBanner() {
     '  상태 API: http://localhost:' + PORT + '/api/state',
     '',
     '  에이전트: ' + store.agents.map((a) => a.name + ' (' + a.id + ')').join(', '),
+    (GEMINI_ENABLED ? '  제미나이: 켜짐 (Google Gemini · ' + GEMINI_MODEL + ')' : '  제미나이: 꺼짐 (GEMINI_API_KEY 없음)'),
     (OFFICE_KEY ? '  접속 키:  설정됨 (주소 끝에 ?key=... 필요)' : '  접속 키:  없음 (같은 PC에서만 쓰거나, 공개 시 OFFICE_KEY 설정 권장)'),
     (DEMO ? '  데모 모드: 켜짐 (자동 응답 시뮬레이션)' : ''),
     '',
@@ -1815,6 +2062,7 @@ function printBanner() {
 
 server.listen(PORT, HOST, () => {
   printBanner();
+  startGeminiHeartbeat();
   if (DEMO) startDemo();
 });
 
