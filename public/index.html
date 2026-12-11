@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#ffffff">
   <title>AI 오피스</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=4">
+  <link rel="stylesheet" href="/styles.css?v=5">
 </head>
 <body>
   <div class="app">
@@ -57,7 +57,7 @@
         <form class="composer" id="directiveForm" autocomplete="off">
           <div class="composer-chips" id="directiveChips" hidden></div>
           <div class="composer-box">
-            <button type="button" class="attach-btn" id="directiveAttach" aria-label="사진 또는 파일 첨부" title="사진/파일 첨부">
+            <button type="button" class="attach-btn" id="directiveAttach" aria-label="사진 또는 파일 첨부" title="사진/파일 첨부 (붙여넣기·드래그도 가능)">
               <span aria-hidden="true">📎</span>
             </button>
             <input type="file" id="directiveFile" class="attach-input" multiple tabindex="-1" aria-hidden="true">
@@ -66,7 +66,7 @@
           </div>
           <div class="composer-foot">
             <span class="counter"><b id="directiveCount">0</b> / 4000</span>
-            <span class="composer-note">Enter 전송 · Shift+Enter 줄바꿈</span>
+            <span class="composer-note">Enter 전송 · Shift+Enter 줄바꿈 · 사진은 Ctrl+V / 드래그</span>
           </div>
         </form>
       </section>
@@ -111,7 +111,7 @@
         <form class="composer" id="chatForm" autocomplete="off">
           <div class="composer-chips" id="chatChips" hidden></div>
           <div class="composer-box">
-            <button type="button" class="attach-btn" id="chatAttach" aria-label="사진 또는 파일 첨부" title="사진/파일 첨부">
+            <button type="button" class="attach-btn" id="chatAttach" aria-label="사진 또는 파일 첨부" title="사진/파일 첨부 (붙여넣기·드래그도 가능)">
               <span aria-hidden="true">📎</span>
             </button>
             <input type="file" id="chatFile" class="attach-input" multiple tabindex="-1" aria-hidden="true">
@@ -120,7 +120,7 @@
           </div>
           <div class="composer-foot">
             <span class="counter"><b id="chatCount">0</b> / 4000</span>
-            <span class="composer-note">Enter 전송 · Shift+Enter 줄바꿈</span>
+            <span class="composer-note">Enter 전송 · Shift+Enter 줄바꿈 · 사진은 Ctrl+V / 드래그</span>
           </div>
         </form>
       </section>
@@ -176,6 +176,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/app.js?v=4"></script>
+  <script src="/app.js?v=5"></script>
 </body>
 </html>

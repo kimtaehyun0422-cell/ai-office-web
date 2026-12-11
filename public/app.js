@@ -89,9 +89,57 @@ function readFileAsDataUrl(file) {
   });
 }
 
-async function addFiles(room, fileList) {
+/* 캡처 이미지 이름 정리 (붙여넣기용) */
+
+const CAPTURE_EXT = {
+  'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif',
+  'image/webp': 'webp', 'image/bmp': 'bmp', 'image/heic': 'heic', 'image/heif': 'heif',
+  'image/tiff': 'tiff', 'image/svg+xml': 'svg'
+};
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function timestampStamp(date) {
+  const d = date || new Date();
+  return String(d.getFullYear()) + pad2(d.getMonth() + 1) + pad2(d.getDate())
+    + '-' + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds());
+}
+
+// 이름이 없거나 image.png 처럼 캡처마다 겹치기 쉬운 이름인지 확인합니다.
+function isGenericCaptureName(name) {
+  const n = String(name || '').trim().toLowerCase();
+  if (!n) return true;
+  if (n === 'blob') return true;
+  return /^(image|screenshot|capture|screen shot|스크린샷|캡처|clipboard)([ _-]?\(?\d*\)?)?\.(png|jpe?g|gif|webp|bmp|heic|heif|tiff?)$/.test(n);
+}
+
+function captureFileName(name, mimeType, taken) {
+  const mime = String(mimeType || '').toLowerCase();
+  let ext = CAPTURE_EXT[mime] || '';
+  if (!ext) {
+    const raw = String(name || '');
+    const dot = raw.lastIndexOf('.');
+    const fromName = dot > 0 ? raw.slice(dot + 1).toLowerCase() : '';
+    ext = /^[a-z0-9]{1,6}$/.test(fromName) ? fromName : 'png';
+  }
+  const stamp = timestampStamp();
+  let candidate = 'capture-' + stamp + '.' + ext;
+  let seq = 2;
+  while (taken && taken.has(candidate)) {
+    candidate = 'capture-' + stamp + '-' + seq + '.' + ext;
+    seq += 1;
+  }
+  if (taken) taken.add(candidate);
+  return candidate;
+}
+
+async function addFiles(room, fileList, options) {
+  const opts = options || {};
   const files = Array.from(fileList || []);
   if (!files.length) return;
+  const taken = new Set((S.pending[room] || []).map((item) => item.name));
   for (const file of files) {
     if (S.pending[room].length >= MAX_FILES) {
       toast('한 번에 ' + MAX_FILES + '개까지 첨부할 수 있어요.');
@@ -101,16 +149,20 @@ async function addFiles(room, fileList) {
       toast('빈 파일은 첨부할 수 없어요.');
       continue;
     }
+    const originalName = file.name || '';
     if (file.size > MAX_FILE_BYTES) {
-      toast('"' + file.name + '" 은 5MB를 넘어 첨부할 수 없어요.');
+      toast('"' + (originalName || '파일') + '" 은 5MB를 넘어 첨부할 수 없어요.');
       continue;
     }
+    const name = (opts.renameCaptures && isGenericCaptureName(originalName))
+      ? captureFileName(originalName, file.type, taken)
+      : (originalName || 'file');
     try {
       const dataUrl = await readFileAsDataUrl(file);
       const comma = dataUrl.indexOf(',');
       S.pending[room].push({
         id: Date.now() + '-' + Math.random().toString(16).slice(2, 8),
-        name: file.name || 'file',
+        name,
         mimeType: file.type || '',
         size: file.size,
         preview: isImageType(file.type) ? dataUrl : '',
@@ -123,6 +175,112 @@ async function addFiles(room, fileList) {
   }
   renderChips(room);
   if (updates[room]) updates[room]();
+}
+
+/* --------------------- 붙여넣기 · 끌어다 놓기 첨부 --------------------- */
+
+// clipboardData / DataTransfer 에서 파일만 꺼냅니다. (글자는 그대로 두기 위해)
+function filesFromDataTransfer(dt) {
+  if (!dt) return [];
+  const out = [];
+  const items = dt.items ? Array.from(dt.items) : [];
+  for (const item of items) {
+    if (!item || item.kind !== 'file') continue;
+    let file = null;
+    try {
+      file = item.getAsFile ? item.getAsFile() : null;
+    } catch (_) {
+      file = null;
+    }
+    if (file) out.push(file);
+  }
+  if (!out.length && dt.files && dt.files.length) {
+    out.push(...Array.from(dt.files));
+  }
+  return out;
+}
+
+function hasFileDrag(dt) {
+  if (!dt || !dt.types) return false;
+  return Array.from(dt.types).indexOf('Files') >= 0;
+}
+
+// 입력창(방 영역)에 이미지를 붙여넣으면(Ctrl+V / Cmd+V) 첨부 대기열에 넣습니다.
+// 일반 글자 붙여넣기는 preventDefault 하지 않아 그대로 동작합니다.
+function bindPaste(panelEl, room) {
+  if (!panelEl) return;
+  panelEl.addEventListener('paste', (event) => {
+    const files = filesFromDataTransfer(event.clipboardData);
+    if (!files.length) return;
+    event.preventDefault();
+    addFiles(room, files, { renameCaptures: true });
+  });
+}
+
+const dropPanels = [];
+
+function clearDropHighlight() {
+  for (const entry of dropPanels) {
+    entry.depth = 0;
+    entry.el.classList.remove('dragging');
+  }
+}
+
+// 방 영역에 파일을 끌어다 놓아도 같은 첨부 대기열에 들어갑니다.
+function bindDrop(panelEl, room) {
+  if (!panelEl) return;
+  const entry = { el: panelEl, depth: 0 };
+  dropPanels.push(entry);
+
+  panelEl.addEventListener('dragenter', (e) => {
+    if (!hasFileDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    entry.depth = Math.min(entry.depth + 1, 30);
+    panelEl.classList.add('dragging');
+  });
+
+  panelEl.addEventListener('dragover', (e) => {
+    if (!hasFileDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    entry.depth = Math.max(entry.depth, 1);
+    panelEl.classList.add('dragging');
+  });
+
+  panelEl.addEventListener('dragleave', (e) => {
+    const to = e.relatedTarget;
+    if (to && panelEl.contains(to)) {
+      // 방 안의 다른 요소로 옮겨간 것뿐이라 하이라이트를 유지합니다.
+      entry.depth = 1;
+      return;
+    }
+    entry.depth = Math.max(0, entry.depth - 1);
+    if (to || !entry.depth) {
+      entry.depth = 0;
+      panelEl.classList.remove('dragging');
+    }
+  });
+
+  panelEl.addEventListener('drop', (e) => {
+    entry.depth = 0;
+    panelEl.classList.remove('dragging');
+    const files = filesFromDataTransfer(e.dataTransfer);
+    if (!files.length) return;
+    e.preventDefault();
+    addFiles(room, files);
+  });
+}
+
+function bindDropGuard() {
+  document.addEventListener('dragover', (e) => {
+    if (hasFileDrag(e.dataTransfer)) e.preventDefault();
+  });
+  document.addEventListener('drop', (e) => {
+    if (hasFileDrag(e.dataTransfer)) e.preventDefault();
+    clearDropHighlight();
+  });
+  document.addEventListener('dragend', clearDropHighlight);
+  window.addEventListener('blur', clearDropHighlight);
 }
 
 function renderChips(room) {
@@ -1040,6 +1198,12 @@ function init() {
 
   bindAttach('directive');
   bindAttach('chat');
+
+  bindPaste($('#panel-directive'), 'directive');
+  bindPaste($('#panel-chat'), 'chat');
+  bindDrop($('#panel-directive'), 'directive');
+  bindDrop($('#panel-chat'), 'chat');
+  bindDropGuard();
 
   $('#meetingToggle').addEventListener('click', toggleMeeting);
   $('#maxTurns').addEventListener('change', (e) => {
