@@ -219,10 +219,14 @@ Google AI Studio에서 발급한 API 키 하나만 넣으면, 다른 AI를 연�
    - Gemini 오류(키 오류·할당량 초과·시간 초과)는 서버 로그에만 남기고 서버는 계속돌아갑니다.
    - `GEMINI_API_KEY` 가 없으면 이 기능은 완전히 꺼지고 기존 2명 에이전트 동작 그대로입니다.
 
-> **키 형식 주의** — Google AI Studio의 새 키(`AQ.` 로 시작)는 `x-goog-api-key` 헤더로 보내야 합니다. (`Authorization: Bearer` 로 보내면 400/401) 서버가 알아서 그렇게 보냅니다.
+> **키 형식 주의** — Google AI Studio의 새 키(`AQ.` 로 시작)는 `x-goog-api-key` 헤더로 보내야 합니다. (`Authorization: Bearer` 로 보내면 401) 서버가 알아서 그렇게 보냅니다.
 >
-> - 모델 바꾸기: `GEMINI_MODEL` (기본 `gemini-2.5-flash`)
+> **모델 주의 (2026-12 기준)** — 기본 모델은 `gemini-2.5-flash` 입니다. 구글은 2026-12-01 부로 이 이름을 단종하고 `gemini-3.5-flash-lite` 로 자동 라우팅한다고 공지했습니다. 새 프로젝트 키에서 `404 NOT_FOUND` 가 나면 서버가 예비 모델(`gemini-3.5-flash-lite` → `gemini-flash-latest`)로 한 번 더 시도하고, 성공한 모델을 기억해 다음부터 바로 그 모델을 씁니다. 확실하게 하려면 환경변수로 모델을 직접 지정하세요.
+>
+> - 모델 바꾸기: `GEMINI_MODEL` (기본 `gemini-2.5-flash` · 현재 권장 `gemini-3.5-flash-lite`)
+> - 예비 모델 목록: `GEMINI_MODEL_FALLBACKS` (기본 `gemini-3.5-flash-lite,gemini-flash-latest`)
 > - 테스트·프록시용 주소 바꾸기: `GEMINI_API_URL` (기본 `https://generativelanguage.googleapis.com/v1beta`)
+> - 현재 실제로 답하고 있는 모델은 `/api/state` 의 `office.gemini.model` 에서 볼 수 있습니다.
 
 ---
 
@@ -334,7 +338,7 @@ node test/gemini-test.js      # npm run test:all 로 세 개 한 번에
 - 사진·파일 업로드(`/api/upload`), 첨부만 있는 메시지, `/uploads/...` 제공 헤더, 5MB 초과 거부
 - 붙여넣기·끌어다 놓기 첨부는 화면(DOM) 동작이라 브라우저에서 직접 확인합니다 (스모크 테스트는 서버 API를 검사).
 - `test/mention-test.js` — `@all`/`@이름` 파서, `@all` 이 에이전트별로 따로 전달되는지, 멘션이 없을 때 기존 동작과 같은지, 회의방에서 멘션이 턴을 건너뛰지 않는지, 안내서·`/api/state`의 멘션 규칙, 서버를 다시 켜도 멘션 정보가 남는지
-- `test/gemini-test.js` — `x-goog-api-key` 헤더(와 `Authorization` 미사용), 모델 주소·요청 본문, 최근 12개 맥락, `@제미나이`·`@gemini`·`@all`·`target=gemini` 트리거, 회의 차례에만 발언하고 턴이 넘어가는지, 무한 핑퐁이 없는지, Gemini 오류에도 서버가 살아 있는지, 키가 없을 때 기존 동작 그대로인지 (실제 키 없이 모의 서버로 검사)
+- `test/gemini-test.js` — `x-goog-api-key` 헤더(와 `Authorization` 미사용), 모델 주소·요청 본문, 최근 12개 맥락, `@제미나이`·`@gemini`·`@all`·`target=gemini` 트리거, 회의 차례에만 발언하고 턴이 넘어가는지, 무한 핑퐁이 없는지, 기본 모델이 없을 때 예비 모델로 답하는지, Gemini 오류에도 서버가 살아 있는지, 키가 없을 때 기존 동작 그대로인지 (실제 키 없이 모의 서버로 검사)
 - 확인됨 처리, `since` 조회, 차례 아닌 발언 `409`, 최대 턴 자동 종료
 - 말풍선 하나 삭제(`DELETE /api/messages/<id>`) — 지운 메시지는 목록에서 빠지고, 같은 id 를 또 지우면 `404`, 숫자가 아닌 id 는 `400`, 에이전트 답장도 삭제 가능
 - 접속 키 `401`, 이름/역할 수정, 에이전트 추가·삭제

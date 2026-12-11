@@ -109,13 +109,26 @@ async function startMockGemini(port) {
     requests: [],
     reply: '모의 응답입니다.',
     fail: false,
-    failStatus: 500
+    failStatus: 500,
+    blockModel: '',
+    blockStatus: 404
   };
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
     req.on('end', () => {
       state.requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+      if (state.blockModel && req.url.includes('/models/' + state.blockModel + ':')) {
+        res.writeHead(state.blockStatus, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          error: {
+            code: state.blockStatus,
+            message: 'models/' + state.blockModel + ' is not found for API version v1beta, or is not supported for generateContent.',
+            status: 'NOT_FOUND'
+          }
+        }));
+        return;
+      }
       if (state.fail) {
         res.writeHead(state.failStatus, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { code: state.failStatus, message: '모의 오류', status: 'INTERNAL' } }));
@@ -132,7 +145,7 @@ async function startMockGemini(port) {
   return {
     state,
     base: 'http://127.0.0.1:' + port,
-    reset() { state.requests.length = 0; state.fail = false; state.reply = '모의 응답입니다.'; },
+    reset() { state.requests.length = 0; state.fail = false; state.reply = '모의 응답입니다.'; state.blockModel = ''; },
     close() { return new Promise((resolve) => server.close(resolve)); }
   };
 }
@@ -185,6 +198,12 @@ async function unitSuite() {
   ok(body.contents[body.contents.length - 1].role === 'user', '마지막 턴이 user (답할 차례)');
   ok(body.contents.map((c) => c.parts[0].text).join('\n').includes('점심 후보 세 개만 골라 줘'), '지시 내용이 프롬프트에 들어감');
   ok(body.generationConfig.maxOutputTokens === 300, 'maxOutputTokens 가 전달됨');
+
+  // 요청마다 모델 바꾸기 (모델이 단종됐을 때 예비 모델로 재시도할 때 씀)
+  const swapped = await client.generate({ messages: [marker], model: 'gemini-3.5-flash-lite' });
+  const swapCall = calls[calls.length - 1];
+  ok(swapCall.url.endsWith('/models/gemini-3.5-flash-lite:generateContent'), '요청마다 모델을 바꿀 수 있음', swapCall.url);
+  ok(swapped.model === 'gemini-3.5-flash-lite', '응답에 실제로 부른 모델이 담김');
 
   // 맥락 12개 제한
   const many = [];
@@ -390,7 +409,31 @@ async function integrationSuite() {
     ok(!!(await waitFor(async () => (await geminiMessageCount(api, 'chat')) > before, 6000, 100)),
       '회의가 없어도 회의방에서 부르면 답함');
 
-    /* ---- 9) Gemini 오류에도 서버는 살아 있음 ---- */
+    /* ---- 9) 기본 모델이 없으면 예비 모델로 답함 (모델 단종 대비) ---- */
+    mock.state.blockModel = MODEL;
+    before = await geminiMessageCount(api, 'directive');
+    const reqMark = mock.state.requests.length;
+    r = await post(api, { room: 'directive', sender: 'user', target: 'gemini', text: '모델 교체 테스트', isAgent: false });
+    ok(r.status === 200, '모델 없음 상황에서도 지시 전송은 200');
+    ok(!!(await waitFor(async () => (await geminiMessageCount(api, 'directive')) > before, 8000, 100)),
+      '기본 모델이 없어도 예비 모델로 답장함', ctx.logs.join('').slice(-400));
+    const triedUrls = mock.state.requests.slice(reqMark).map((x) => x.url);
+    ok(triedUrls.some((u) => u.includes('/models/' + MODEL + ':')), '먼저 설정된 모델을 시도함');
+    ok(triedUrls.some((u) => u.includes('/models/gemini-3.5-flash-lite:')), '모델이 없으면 예비 모델로 다시 시도함', triedUrls.join(' / '));
+    r = await api('/api/state');
+    ok(r.json.office.gemini.model === 'gemini-3.5-flash-lite' && r.json.office.gemini.configuredModel === MODEL,
+      '답한 모델이 상태에 반영됨 (설정값은 따로 보존)', JSON.stringify(r.json.office.gemini));
+
+    mock.state.blockModel = '';
+    before = await geminiMessageCount(api, 'directive');
+    const reqMark2 = mock.state.requests.length;
+    r = await post(api, { room: 'directive', sender: 'user', target: 'gemini', text: '한 번 더', isAgent: false });
+    ok(!!(await waitFor(async () => (await geminiMessageCount(api, 'directive')) > before, 6000, 100)), '예비 모델로도 답장함');
+    const afterUrls = mock.state.requests.slice(reqMark2).map((x) => x.url);
+    ok(afterUrls.every((u) => u.includes('/models/gemini-3.5-flash-lite:')),
+      '한 번 성공한 모델을 기억해 다음부터 바로 씀', afterUrls.join(' / '));
+
+    /* ---- 10) Gemini 오류에도 서버는 살아 있음 ---- */
     mock.state.fail = true;
     before = await geminiMessageCount(api, 'directive');
     r = await post(api, { room: 'directive', sender: 'user', target: 'gemini', text: '오류 상황 테스트', isAgent: false });

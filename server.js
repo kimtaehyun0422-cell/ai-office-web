@@ -41,6 +41,11 @@ const GEMINI_TIMEOUT_MS = clampInt(process.env.GEMINI_TIMEOUT_MS, 2000, 60000, G
 const GEMINI_ENABLED = !!GEMINI_API_KEY;
 const GEMINI_CONTEXT = Gemini.CONTEXT_MESSAGES;
 const GEMINI_MAX_REPLY = 1500;
+// 구글이 모델을 단종·라우팅할 때를 대비한 예비 모델 (모델 없음 오류일 때만 시도)
+const GEMINI_FALLBACK_MODELS = String(process.env.GEMINI_MODEL_FALLBACKS || 'gemini-3.5-flash-lite,gemini-flash-latest')
+  .split(',').map((s) => s.trim()).filter(Boolean);
+// 이번 실행에서 실제로 답한 모델 (기본은 GEMINI_MODEL)
+let geminiActiveModel = GEMINI_MODEL;
 
 const MAX_TEXT = 4000;
 const MAX_MESSAGES = 2000;
@@ -391,6 +396,35 @@ async function processGeminiQueue() {
   }
 }
 
+// 모델이 없거나 단종되어 "not found" 가 오면 예비 모델로 한 번 더 시도합니다.
+function isModelUnavailable(err) {
+  if (!err) return false;
+  if (err.status === 404) return true;
+  const msg = String(err.message || '').toLowerCase();
+  return /not found|not_found|is not supported|no longer available|does not exist|unknown model|unsupported model/.test(msg);
+}
+
+async function generateWithModelFallback(request) {
+  const models = [geminiActiveModel].concat(GEMINI_FALLBACK_MODELS)
+    .filter((m, i, arr) => m && arr.indexOf(m) === i);
+  let lastErr = null;
+  for (const model of models) {
+    try {
+      const result = await geminiClient.generate(Object.assign({}, request, { model }));
+      if (result.model && result.model !== geminiActiveModel) {
+        geminiActiveModel = result.model;
+        console.log('[AI 오피스] 제미나이는 ' + geminiActiveModel + ' 모델로 답합니다.');
+      }
+      return result;
+    } catch (err) {
+      lastErr = err;
+      if (!isModelUnavailable(err)) throw err;
+      console.warn('[AI 오피스] 모델 ' + model + ' 을(를) 쓸 수 없어 다음 모델을 시도합니다:', err.message);
+    }
+  }
+  throw lastErr || new Error('Gemini 모델을 찾지 못했습니다.');
+}
+
 async function replyAsGemini(item) {
   const agent = geminiAgent();
   if (!agent || !geminiClient) return false;
@@ -404,7 +438,7 @@ async function replyAsGemini(item) {
   const instruction = Gemini.INSTRUCTIONS[item.mode] || Gemini.INSTRUCTIONS[room] || Gemini.INSTRUCTIONS.directive;
   const contents = Gemini.appendInstruction(Gemini.buildContents(recent, { limit: GEMINI_CONTEXT }), instruction);
 
-  const result = await geminiClient.generate({
+  const result = await generateWithModelFallback({
     contents,
     systemPrompt: Gemini.SYSTEM_PROMPT,
     temperature: item.mode === 'meeting' ? 0.8 : 0.6,
@@ -814,7 +848,8 @@ function publicState() {
       keyRequired: !!OFFICE_KEY,
       gemini: {
         enabled: geminiEnabledHere(),
-        model: GEMINI_MODEL,
+        model: geminiActiveModel,
+        configuredModel: GEMINI_MODEL,
         agentId: Gemini.AGENT_ID,
         keyConfigured: GEMINI_ENABLED
       }
@@ -2050,8 +2085,7 @@ function printBanner() {
     '  상태 API: http://localhost:' + PORT + '/api/state',
     '',
     '  에이전트: ' + store.agents.map((a) => a.name + ' (' + a.id + ')').join(', '),
-    (GEMINI_ENABLED ? '  제미나이: 켜짐 (Google Gemini · ' + GEMINI_MODEL + ')' : '  제미나이: 꺼짐 (GEMINI_API_KEY 없음)'),
-    (OFFICE_KEY ? '  접속 키:  설정됨 (주소 끝에 ?key=... 필요)' : '  접속 키:  없음 (같은 PC에서만 쓰거나, 공개 시 OFFICE_KEY 설정 권장)'),
+    (GEMINI_ENABLED ? '  제미나이: 켜짐 (Google Gemini · ' + GEMINI_MODEL + ')' : '  제미나이: 꺼짐 (GEMINI_API_KEY 없음)'),    (OFFICE_KEY ? '  접속 키:  설정됨 (주소 끝에 ?key=... 필요)' : '  접속 키:  없음 (같은 PC에서만 쓰거나, 공개 시 OFFICE_KEY 설정 권장)'),
     (DEMO ? '  데모 모드: 켜짐 (자동 응답 시뮬레이션)' : ''),
     '',
     '  종료: Ctrl + C',
