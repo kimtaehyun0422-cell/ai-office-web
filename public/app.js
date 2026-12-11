@@ -217,6 +217,20 @@ function bindPaste(panelEl, room) {
   });
 }
 
+// 입력창이 아니라 채팅 기록을 눌러 둔 상태에서 Ctrl+V 해도 보고 있는 방으로 붙습니다.
+function bindPasteAnywhere() {
+  document.addEventListener('paste', (event) => {
+    const target = event.target;
+    if (!target || !target.closest) return;
+    if (target.closest('.panel')) return; // 방 안: bindPaste 가 이미 처리
+    if (target.closest('dialog, input, textarea, [contenteditable="true"]')) return; // 설정 창 등
+    const files = filesFromDataTransfer(event.clipboardData);
+    if (!files.length) return;
+    event.preventDefault();
+    addFiles(S.tab === 'chat' ? 'chat' : 'directive', files, { renameCaptures: true });
+  });
+}
+
 const dropPanels = [];
 
 function clearDropHighlight() {
@@ -1201,6 +1215,7 @@ function init() {
 
   bindPaste($('#panel-directive'), 'directive');
   bindPaste($('#panel-chat'), 'chat');
+  bindPasteAnywhere();
   bindDrop($('#panel-directive'), 'directive');
   bindDrop($('#panel-chat'), 'chat');
   bindDropGuard();
