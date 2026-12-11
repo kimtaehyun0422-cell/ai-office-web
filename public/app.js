@@ -1123,6 +1123,13 @@ async function sendMessage(room) {
   sendEl.disabled = true;
   form.classList.add('sending');
 
+  // @이름 으로 한 명만 부른 지시라면, 보낸 뒤 그 에이전트의 방으로 보여 줍니다.
+  let routedTo = null;
+  if (room === 'directive' && Mentions) {
+    const mentioned = Mentions.parseMentions(text, S.agents);
+    if (!mentioned.all && mentioned.ids.length === 1) routedTo = mentioned.ids[0];
+  }
+
   try {
     let attachments = [];
     if (pending.length) {
@@ -1142,6 +1149,9 @@ async function sendMessage(room) {
     inputEl.focus();
     await loadMessages(room);
     await loadState();
+    if (routedTo && routedTo !== S.selected && S.agents.some((a) => a.id === routedTo)) {
+      selectAgent(routedTo);
+    }
     const chat = room === 'directive' ? $('#directiveChat') : $('#chatChat');
     chat.scrollTop = chat.scrollHeight;
     if (room === 'directive') {
@@ -1150,7 +1160,7 @@ async function sendMessage(room) {
         ? S.agents.filter((a) => mentionInfo.all || mentionInfo.ids.indexOf(a.id) >= 0).map((a) => a.name)
         : [];
       if (names.length > 1) {
-        toast(names.join(', ') + '에게 보냈어요. 각자 확인하고 답장해요.');
+        toast(names.join(', ') + '에게 보냈어요. 각자 카드를 눌러 답장을 볼 수 있어요.');
       } else if (names.length === 1) {
         toast(names[0] + josa(names[0], '이', '가') + (attachments.length ? ' 새 사진·파일과 지시를 확인하면 답장해요.' : ' 새 지시를 확인하면 답장해요.'));
       } else {
