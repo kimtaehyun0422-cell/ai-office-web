@@ -340,13 +340,19 @@ function ensureGeminiAgent() {
 }
 
 // 화면에서 '연결됨'으로 보이도록 heartbeat 를 스스로 유지합니다.
+// (디스크에는 2분에 한 번만 적고, 그 사이에는 메모리의 lastSeen 만 갱신합니다.
+//  메시지가 오가면 어차피 saveStore 가 함께 저장합니다.)
 function startGeminiHeartbeat() {
   if (!GEMINI_ENABLED) return;
+  let savedAt = 0;
   const beat = () => {
     const agent = geminiAgent();
     if (!agent) return;
     agent.lastSeen = nowIso();
-    saveStore(store);
+    if (nowMs() - savedAt >= 120000) {
+      savedAt = nowMs();
+      saveStore(store);
+    }
   };
   beat();
   const timer = setInterval(beat, Math.max(10, DEFAULT_HEARTBEAT - 5) * 1000);
