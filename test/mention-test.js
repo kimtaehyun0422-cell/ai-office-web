@@ -119,6 +119,19 @@ function parserSuite() {
   r = Mentions.parseMentions('@all @피클AI 둘 다', agents);
   ok(r.all === true && r.ids.length === 1 && r.ids[0] === 'pickle', '@all 과 @이름을 함께 써도 둘 다 읽힘');
 
+  const consecutive = Mentions.parseMentions('@메타 뮤즈@엑사원@엔비디아 너넨 출근 안함?', [
+    { id: 'muse', name: '메타 뮤즈' },
+    { id: 'exaone', name: '엑사원' },
+    { id: 'nvidia', name: '엔비디아' }
+  ]);
+  ok(
+    consecutive.ids.length === 3 &&
+    consecutive.ids.includes('muse') &&
+    consecutive.ids.includes('exaone') &&
+    consecutive.ids.includes('nvidia'),
+    '띄어쓰기 없는 연속 멘션(@메타 뮤즈@엑사원@엔비디아)도 모두 찾아냄'
+  );
+
   r = Mentions.parseMentions('', agents);
   ok(!r.all && r.ids.length === 0 && r.tokens.length === 0, '빈 글은 멘션 없음');
 

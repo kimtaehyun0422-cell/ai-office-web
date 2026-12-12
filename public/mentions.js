@@ -60,17 +60,19 @@
     return list;
   }
 
-  // '@' 앞: 문장 시작이거나 공백·여는 괄호·문장부호
-  function isTokenStart(text, index) {
+  // '@' 앞: 문장 시작이거나 공백·여는 괄호·문장부호. 바로 앞 멘션이 끝난 직후(@뮤즈@엑사원)도 허용.
+  function isTokenStart(text, index, lastEnd) {
     if (index <= 0) return true;
+    if (typeof lastEnd === 'number' && index === lastEnd) return true;
     const prev = text[index - 1];
     return /[\s\u00a0([{<"'`>·…—–\-,./|:]/.test(prev);
   }
 
-  // '@이름' 뒤: 영문/숫자/@/밑줄이 붙어 있으면 멘션이 아님. 한글 조사(@뮤즈야)는 허용.
+  // '@이름' 뒤: 영문/숫자/밑줄이 붙어 있으면 멘션이 아님. 다음 멘션 시작(@)이나 한글 조사(@뮤즈야)는 허용.
   function isTokenEnd(text, index) {
     if (index >= text.length) return true;
-    return !/[A-Za-z0-9@_]/.test(text[index]);
+    if (text[index] === '@') return true;
+    return !/[A-Za-z0-9_]/.test(text[index]);
   }
 
   function mergeTokens(tokens) {
@@ -88,8 +90,9 @@
     const index = buildIndex(agents);
     const tokens = [];
     let i = 0;
+    let lastEnd = -1;
     while (i < src.length) {
-      if (src[i] === '@' && isTokenStart(src, i)) {
+      if (src[i] === '@' && isTokenStart(src, i, lastEnd)) {
         let hit = null;
         for (const entry of index) {
           const end = i + 1 + entry.key.length;
@@ -109,6 +112,7 @@
             agentId: hit.agentId,
             all: hit.all
           });
+          lastEnd = end;
           i = end;
           continue;
         }
