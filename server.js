@@ -50,8 +50,23 @@ let geminiActiveModel = GEMINI_MODEL;
 const MAX_TEXT = 4000;
 const MAX_MESSAGES = 2000;
 const MAX_AGENTS = 5;
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5MB
-const MAX_UPLOAD_BODY = 8 * 1024 * 1024; // base64 팽창분 포함 여유
+
+// 첨부 한도는 기본 30MB 입니다. 호스팅 메모리에 맞춰 바꾸고 싶으면
+// OFFICE_MAX_UPLOAD_BYTES=52428800 처럼 바이트 수를 넣으면 됩니다. (1KB 미만 값은 무시)
+const DEFAULT_MAX_UPLOAD_BYTES = 30 * 1024 * 1024; // 30MB
+function envUploadBytes(fallback) {
+  const n = Number(process.env.OFFICE_MAX_UPLOAD_BYTES);
+  return Number.isFinite(n) && n >= 1024 ? Math.floor(n) : fallback;
+}
+const MAX_UPLOAD_BYTES = envUploadBytes(DEFAULT_MAX_UPLOAD_BYTES);
+// base64 는 4/3 로 부풀어 오릅니다. 30MB → 45MB 이고, 작은 한도에서도 JSON 본문이 들어가도록 최소 1MB 를 둡니다.
+const MAX_UPLOAD_BODY = Math.max(1024 * 1024, Math.round(MAX_UPLOAD_BYTES * 1.5));
+// 화면·안내서에 보이는 한도 표기 (30MB / 512KB 처럼)
+function uploadLimitLabel(bytes) {
+  if (bytes >= 1024 * 1024) return Math.round(bytes / 1024 / 1024) + 'MB';
+  return Math.max(1, Math.round(bytes / 1024)) + 'KB';
+}
+const MAX_UPLOAD_LABEL = uploadLimitLabel(MAX_UPLOAD_BYTES);
 const MAX_ATTACHMENTS = 10;
 const MAX_FILE_NAME = 120;
 const MAX_MENTIONS = 10;
@@ -1382,7 +1397,7 @@ async function postUpload(req, res) {
     return fail(res, 400, 'INVALID_BASE64', '파일 내용이 비어 있습니다.');
   }
   if (buffer.length > MAX_UPLOAD_BYTES) {
-    return fail(res, 413, 'FILE_TOO_LARGE', '파일은 ' + Math.round(MAX_UPLOAD_BYTES / 1024 / 1024) + 'MB 까지 올릴 수 있습니다.', {
+    return fail(res, 413, 'FILE_TOO_LARGE', '파일은 ' + MAX_UPLOAD_LABEL + ' 까지 올릴 수 있습니다.', {
       maxBytes: MAX_UPLOAD_BYTES, size: buffer.length
     });
   }
@@ -1674,7 +1689,7 @@ function guideJson(req, url) {
       { method: 'GET', path: '/api/state', description: '에이전트 목록, 마지막 확인 시각, 회의 상태를 조회합니다.' },
       { method: 'GET', path: '/api/messages?room=directive|chat&since=<id>&agent=<agentId>&limit=<n>&unread=1', description: '새 메시지를 조회합니다. agent 를 넣으면 그 에이전트에게 온 지시와 그 에이전트의 발언만 돌아오고, 지시는 확인됨으로 표시됩니다. unread=1 은 미확인 지시만 돌려줍니다. 각 메시지의 mentions 배열과 mentionAll 은 그 메시지가 누구를 불렀는지(@멘션) 알려 줍니다. attachments 배열에는 사진·파일 주소가 들어 있습니다.' },
       { method: 'POST', path: '/api/messages', description: '메시지를 보냅니다. 본문: { room, sender, target, text, isAgent, attachments } — 비서실 지시에 @all 이나 @이름(@멘션)을 넣으면 그 에이전트들에게 각각 따로 전달되고, 보낸 뒤 mentions 에 부른 이름이 담겨 돌아옵니다. attachments 는 [{ name, url, mimeType, size }] 이고, 파일만 보낼 때는 text 를 비워도 됩니다.' },
-      { method: 'POST', path: '/api/upload', description: '사진·파일을 올립니다. 본문: { filename, mimeType, dataBase64 } (최대 5MB). 돌아온 file.url 을 attachments 에 넣어 메시지로 보내면 상대가 읽습니다.' },
+      { method: 'POST', path: '/api/upload', description: '사진·파일을 올립니다. 본문: { filename, mimeType, dataBase64 } (최대 ' + MAX_UPLOAD_LABEL + '). 돌아온 file.url 을 attachments 에 넣어 메시지로 보내면 상대가 읽습니다.' },
       { method: 'GET', path: '/uploads/<storedName>', description: '올린 파일을 받습니다. 이미지는 그대로, 그 밖의 파일은 다운로드로 내려갑니다.' },
       { method: 'POST', path: '/api/heartbeat', description: '에이전트 확인 시각을 갱신합니다. 본문: { agentId }' },
       { method: 'POST', path: '/api/meeting', description: '회의를 시작/종료합니다. 본문: { action: "start"|"stop", maxTurns, order }' }
@@ -1736,7 +1751,7 @@ function guideMarkdown(req, url) {
     '- `attachments` 는 선택입니다. 사진·파일만 보낼 때는 `text` 를 비워도 됩니다.',
     '',
     '### POST /api/upload — 사진·파일 올리기',
-    '본문: `{ "filename": "사진.jpg", "mimeType": "image/jpeg", "dataBase64": "<base64>" }` (최대 5MB, `data:image/jpeg;base64,...` 통째로 넣어도 됨)',
+    '본문: `{ "filename": "사진.jpg", "mimeType": "image/jpeg", "dataBase64": "<base64>" }` (최대 ' + MAX_UPLOAD_LABEL + ', `data:image/jpeg;base64,...` 통째로 넣어도 됨)',
     '돌아온 `file.url` 을 그대로 `attachments` 에 넣어 `POST /api/messages` 로 보내면 상대 화면에 사진 썸네일이나 파일 카드로 보입니다. 다른 메시지의 `attachments` 도 같은 형식이라 받은 파일을 그대로 다시 보낼 수 있습니다.',
     '- `GET /uploads/<storedName>` 으로 내려받습니다. 이미지는 화면에 바로, 그 밖의 파일(엑셀·PDF 등)은 다운로드로 받아집니다.',
     '- 파일은 서버의 `data/uploads/` 에 쌓입니다. 무료 호스팅(Render 등)은 재시작하면 사라질 수 있습니다.',
@@ -1867,7 +1882,7 @@ function guideHtml(req, url) {
     + '</ol></section>'
     + '<section class="card"><h2>4. API</h2>'
     + apiTable()
-    + '<p class="muted">사진·파일은 <code>POST /api/upload</code> 로 올리고(최대 5MB), 돌아온 <code>file.url</code> 을 <code>POST /api/messages</code> 의 <code>attachments</code> 에 넣어 보냅니다. 텍스트 없이 파일만 보내도 됩니다.</p></section>'
+    + '<p class="muted">사진·파일은 <code>POST /api/upload</code> 로 올리고(최대 ' + MAX_UPLOAD_LABEL + '), 돌아온 <code>file.url</code> 을 <code>POST /api/messages</code> 의 <code>attachments</code> 에 넣어 보냅니다. 텍스트 없이 파일만 보내도 됩니다.</p></section>'
     + '<section class="card"><h2>5. 멘션(@) 사용법</h2>'
     + '<p>지시 본문에 <code>@이름</code> 또는 <code>@all</code> 을 넣으면 서버가 그 글자를 읽어 전달 대상을 정합니다.</p>'
     + '<ul class="rules">'

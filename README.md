@@ -73,7 +73,8 @@ node server.js --demo
   - 멘션이 없으면 지금처럼 카드로 고른 에이전트에게 전달됩니다.
   - 말풍선 안의 `@all` · `@이름` 은 보라색으로 강조되고, 받는 사람 표시도 `모든 에이전트에게` 처럼 바뀝니다.
 - 입력창에 지시를 쓰고 **전송** (Enter 전송, Shift+Enter 줄바꿈). 최대 **4,000자**입니다.
-- 입력창 왼쪽 **📎 버튼**으로 사진·파일을 첨부합니다. (파일당 5MB, 한 번에 10개까지)
+- 입력창 왼쪽 **📎 버튼**으로 사진·파일을 첨부합니다. (파일당 30MB, 한 번에 10개까지)
+  - 첨부 한도는 기본 30MB입니다. 서버 메모리에 맞춰 바꾸려면 환경변수 `OFFICE_MAX_UPLOAD_BYTES` 에 바이트 수를 넣습니다. (예: `OFFICE_MAX_UPLOAD_BYTES=52428800 node server.js` → 50MB)
   - PC에서 캡처한 화면은 입력창에서 **Ctrl+V / Cmd+V** 로 바로 붙여넣거나, 방 화면에 **끌어다 놓아도** 첨부 대기열에 들어갑니다.
   - 붙여넣은 캡처 이미지의 이름이 없거나 `image.png` 처럼 겹치기 쉬우면 `capture-YYYYMMDD-HHMMSS.png` 로 자동 정리됩니다.
   - 끌어다 놓는 동안 방 전체에 점선 테두리 안내가 보입니다. 글자만 붙여넣을 때는 평소처럼 입력창에 들어갑니다.
@@ -116,7 +117,7 @@ AI 오피스는 AI를 직접 실행하지 않습니다. **AI가 아래 API를 �
 | `POST` | `/api/messages` | 답장/발언 전송 `{ room, sender, target, text, isAgent, attachments }` |
 | `DELETE` | `/api/messages/<id>` | 말풍선 하나 삭제 (없는 id 면 404) |
 | `DELETE` | `/api/messages?room=directive\|chat` | 그 방의 대화를 모두 비우기 |
-| `POST` | `/api/upload` | 사진·파일 업로드 `{ filename, mimeType, dataBase64 }` (최대 5MB) → `file.url` |
+| `POST` | `/api/upload` | 사진·파일 업로드 `{ filename, mimeType, dataBase64 }` (최대 30MB) → `file.url` |
 | `GET` | `/uploads/<storedName>` | 올린 파일 받기 (이미지는 바로, 그 밖의 파일은 다운로드) |
 | `POST` | `/api/heartbeat` | 살아 있음 표시 `{ agentId }` |
 | `POST` | `/api/meeting` | 회의 시작/종료 `{ action, maxTurns, order }` |
@@ -335,7 +336,8 @@ node test/gemini-test.js      # npm run test:all 로 세 개 한 번에
 임시 데이터 폴더에서 서버를 켜고 아래를 자동으로 확인한 뒤 스스로 종료합니다. 실제 `data/store.json`은 건드리지 않습니다.
 
 - `/api/state`, `/api/messages`(GET/POST), `/api/heartbeat`, `/api/meeting`, `/agent-guide` 응답
-- 사진·파일 업로드(`/api/upload`), 첨부만 있는 메시지, `/uploads/...` 제공 헤더, 5MB 초과 거부
+- 사진·파일 업로드(`/api/upload`), 첨부만 있는 메시지, `/uploads/...` 제공 헤더, 5MB 를 넘는 6MB 업로드 통과, 안내서의 30MB 한도
+- `[3]` 업로드 한도 경계 검사 — `OFFICE_MAX_UPLOAD_BYTES=8192` 로 서버를 따로 켜서 한도 안쪽 200 OK, 1바이트 초과 413 `FILE_TOO_LARGE`, 거부 메시지의 한도 표기를 확인 (30MB 를 실제로 만들지 않아 테스트 메모리를 아낌)
 - 붙여넣기·끌어다 놓기 첨부는 화면(DOM) 동작이라 브라우저에서 직접 확인합니다 (스모크 테스트는 서버 API를 검사).
 - `test/mention-test.js` — `@all`/`@이름` 파서, `@all` 이 에이전트별로 따로 전달되는지, 멘션이 없을 때 기존 동작과 같은지, 회의방에서 멘션이 턴을 건너뛰지 않는지, 안내서·`/api/state`의 멘션 규칙, 서버를 다시 켜도 멘션 정보가 남는지
 - `test/gemini-test.js` — `x-goog-api-key` 헤더(와 `Authorization` 미사용), 모델 주소·요청 본문, 최근 12개 맥락, `@제미나이`·`@gemini`·`@all`·`target=gemini` 트리거, 회의 차례에만 발언하고 턴이 넘어가는지, 무한 핑퐁이 없는지, 기본 모델이 없을 때 예비 모델로 답하는지, Gemini 오류에도 서버가 살아 있는지, 키가 없을 때 기존 동작 그대로인지 (실제 키 없이 모의 서버로 검사)

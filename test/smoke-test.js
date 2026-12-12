@@ -362,13 +362,21 @@ async function mainSuite() {
     });
     ok(r.status === 400 && r.json.error.code === 'INVALID_BASE64', '잘못된 base64 → 400');
 
-    const bigBase64 = Buffer.alloc(5 * 1024 * 1024 + 10, 1).toString('base64');
+    // 업로드 한도는 30MB 입니다. 안내서 JSON(limits)으로 확인합니다.
+    r = await api('/agent-guide.json');
+    ok(r.json && r.json.limits && r.json.limits.maxUploadBytes === 30 * 1024 * 1024, '안내서 JSON 에 업로드 한도 30MB 가 실림');
+
+    // 예전 5MB 경계를 넘는 6MB 파일은 이제 통과해야 합니다.
+    let midBase64 = Buffer.alloc(6 * 1024 * 1024, 7).toString('base64');
     r = await api('/api/upload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filename: 'big.bin', mimeType: 'application/octet-stream', dataBase64: bigBase64 })
+      signal: AbortSignal.timeout(20000),
+      body: JSON.stringify({ filename: 'mid.bin', mimeType: 'application/octet-stream', dataBase64: midBase64 })
     });
-    ok(r.status === 413 && r.json && r.json.error && r.json.error.code === 'FILE_TOO_LARGE', '5MB 초과 파일 → 413');
+    ok(r.status === 200 && r.json && r.json.file && r.json.file.size === 6 * 1024 * 1024, '5MB 를 넘는 6MB 파일 업로드 → 200 OK', r.text.slice(0, 200));
+    midBase64 = null;
+    // 30MB 초과 거부는 [3] 에서 작은 한도로 같은 검사 코드를 확인합니다. (테스트 메모리 절약)
 
     r = await api('/api/messages', {
       method: 'POST',
@@ -453,11 +461,48 @@ async function authSuite() {
   }
 }
 
+async function limitSuite() {
+  console.log('\n[3] 업로드 한도 (포트 3313, 한도를 8KB 로 낮춰 검사)');
+  const ctx = startServer(3313, { OFFICE_MAX_UPLOAD_BYTES: String(8 * 1024) });
+  const api = makeApi(ctx.base);
+
+  try {
+    await waitForServer(ctx.base, ctx.child, ctx.logs);
+
+    // 실제 30MB 한도는 [1] 의 안내서 JSON 과 6MB 업로드로 확인하고,
+    // 경계 검사 코드는 작은 한도로 가볍게 돌립니다. (메모리 절약)
+    let r = await api('/agent-guide.json');
+    ok(r.json && r.json.limits && r.json.limits.maxUploadBytes === 8 * 1024, 'OFFICE_MAX_UPLOAD_BYTES 값이 한도로 반영됨');
+
+    const smallBase64 = Buffer.alloc(6 * 1024, 3).toString('base64');
+    r = await api('/api/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: 'small.bin', mimeType: 'application/octet-stream', dataBase64: smallBase64 })
+    });
+    ok(r.status === 200 && r.json && r.json.file && r.json.file.size === 6 * 1024, '한도 안쪽 파일 → 200 OK', r.text.slice(0, 200));
+
+    const bigBase64 = Buffer.alloc(8 * 1024 + 1, 3).toString('base64');
+    r = await api('/api/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: 'big.bin', mimeType: 'application/octet-stream', dataBase64: bigBase64 })
+    });
+    ok(r.status === 413 && r.json && r.json.error && r.json.error.code === 'FILE_TOO_LARGE', '한도 1바이트 초과 파일 → 413 FILE_TOO_LARGE', r.text.slice(0, 200));
+    ok(r.json && r.json.error && /8KB/.test(r.json.error.message || ''), '거부 메시지에 실제 한도가 담김', r.json && r.json.error && r.json.error.message);
+  } finally {
+    const code = await stopServer(ctx.child);
+    ok(code === 0, '한도 테스트 서버도 깔끔하게 종료됨', 'exit code: ' + code);
+    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
+  }
+}
+
 (async () => {
   console.log('AI 오피스 스모크 테스트');
   try {
     await mainSuite();
     await authSuite();
+    await limitSuite();
   } catch (err) {
     failed += 1;
     console.error('\n테스트 중 오류:', err);

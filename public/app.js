@@ -9,7 +9,7 @@ const Mentions = window.Mentions || null;
 
 const STORAGE = { tab: 'aiOffice.tab', agent: 'aiOffice.agent' };
 
-const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_FILE_BYTES = 30 * 1024 * 1024;
 const MAX_FILES = 10;
 
 const S = {
@@ -154,7 +154,7 @@ async function addFiles(room, fileList, options) {
     }
     const originalName = file.name || '';
     if (file.size > MAX_FILE_BYTES) {
-      toast('"' + (originalName || '파일') + '" 은 5MB를 넘어 첨부할 수 없어요.');
+      toast('"' + (originalName || '파일') + '" 은 30MB를 넘어 첨부할 수 없어요.');
       continue;
     }
     const name = (opts.renameCaptures && isGenericCaptureName(originalName))
