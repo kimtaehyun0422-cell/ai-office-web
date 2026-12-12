@@ -73,7 +73,7 @@ const NVIDIA_ENABLED = !!NVIDIA_API_KEY;
 const NVIDIA_CONTEXT = Nvidia.CONTEXT_MESSAGES;
 const NVIDIA_MAX_REPLY = 1200;
 const NVIDIA_FALLBACK_MODELS = String(process.env.NVIDIA_MODEL_FALLBACKS
-  || 'meta/llama-3.1-70b-instruct,meta/llama-3.1-8b-instruct,mistralai/mistral-7b-instruct-v0.3')
+  || 'nvidia/nemotron-3.5-lightning-30b-a3b,z-ai/glm-5.3-flash')
   .split(',').map((s) => s.trim()).filter(Boolean);
 let nvidiaActiveModel = NVIDIA_MODEL;
 
@@ -626,7 +626,7 @@ async function processAutoQueue(auto) {
 // 모델이 없거나 단종되어 "not found" 가 오면 예비 모델로 한 번 더 시도합니다.
 function isModelUnavailable(err) {
   if (!err) return false;
-  if (err.status === 404) return true;
+  if (err.status === 404 || err.status === 410) return true;
   const msg = String(err.message || '').toLowerCase();
   return /not found|not_found|is not supported|no longer available|does not exist|unknown model|unsupported model|invalid model|deprecated/.test(msg);
 }

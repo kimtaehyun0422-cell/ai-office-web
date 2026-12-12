@@ -230,7 +230,7 @@ async function nvidiaUnitSuite() {
   console.log('\n[2] lib/nvidia.js 단위 검사');
 
   ok(Nvidia.API_BASE === 'https://integrate.api.nvidia.com/v1', '기본 주소가 NVIDIA NIM');
-  ok(Nvidia.DEFAULT_MODEL === 'meta/llama-3.3-70b-instruct', '기본 모델 meta/llama-3.3-70b-instruct');
+  ok(Nvidia.DEFAULT_MODEL === 'nvidia/nemotron-3.5-bolt-e4b', '기본 모델 nvidia/nemotron-3.5-bolt-e4b');
   ok(Nvidia.endpoint(Nvidia.API_BASE) === 'https://integrate.api.nvidia.com/v1/chat/completions', '엔드포인트가 /chat/completions');
   ok(Nvidia.AGENT.id === 'nvidia' && Nvidia.AGENT.name === '엔비디아', '직원 id/이름');
   ok(Nvidia.AGENT.role === '오픈모델 · 다각도 분석', '직원 역할 문구');
@@ -303,7 +303,7 @@ async function integrationSuite() {
     ok(nvidia && nvidia.name === '엔비디아' && nvidia.role === '오픈모델 · 다각도 분석', '엔비디아 이름/역할');
     ok(exaone && exaone.online === true && exaone.status === '연결됨', '엑사원이 연결됨으로 보임');
     ok(st.office.exaone.enabled === true && st.office.exaone.model === 'k-exaone_v2.5', 'office.exaone 상태');
-    ok(st.office.nvidia.enabled === true && st.office.nvidia.model === 'meta/llama-3.3-70b-instruct', 'office.nvidia 상태');
+    ok(st.office.nvidia.enabled === true && st.office.nvidia.model === 'nvidia/nemotron-3.5-bolt-e4b', 'office.nvidia 상태');
     ok(st.meeting.order.indexOf('exaone') >= 0 && st.meeting.order.indexOf('nvidia') >= 0, '회의 순서에 두 직원이 들어감');
 
     /* ---- @엑사원 ---- */
@@ -335,7 +335,7 @@ async function integrationSuite() {
     ok(!!nvidiaReply, '엔비디아가 자동으로 답장함', ctx.logs.join('').slice(-400));
     const nvidiaReq = mockNvidia.state.requests[mockNvidia.state.requests.length - 1];
     const nvidiaBody = nvidiaReq ? JSON.parse(nvidiaReq.body) : {};
-    ok(nvidiaBody.model === 'meta/llama-3.3-70b-instruct', '기본 모델로 호출');
+    ok(nvidiaBody.model === 'nvidia/nemotron-3.5-bolt-e4b', '기본 모델로 호출');
     ok(nvidiaReq && nvidiaReq.headers.authorization === 'Bearer ' + NVIDIA_KEY, 'NVIDIA 키로 호출');
 
     /* ---- @all 은 두 직원 모두 ---- */
