@@ -115,17 +115,22 @@ function staticSuite() {
     ok(html.includes(needle), label + ' 가 있음');
   }
 
-  // 회의 최대 턴 수: 2 · 4(기본) · 5 · 6 · 8 · 10 · 15 · 20턴
-  const turnMenu = ['2', '4', '5', '6', '8', '10', '15', '20'];
+  // 회의 최대 턴 수: 5(기본) · 10 · 15 · 20턴 (5명 기준 1~4바퀴)
+  const turnMenu = ['5', '10', '15', '20'];
   for (const id of ['chatMaxTurns', 'topicMaxTurns']) {
     const block = (html.match(new RegExp('<select id="' + id + '"[\\s\\S]*?</select>')) || [''])[0];
     const values = Array.from(block.matchAll(/<option value="(\d+)"/g)).map((m) => m[1]);
-    ok(values.join(',') === turnMenu.join(','), id + ' 에 2·4·5·6·8·10·15·20턴 옵션이 순서대로 있음', values.join(','));
-    ok(/<option value="4" selected>/.test(block), id + ' 기본값은 4턴');
+    ok(values.join(',') === turnMenu.join(','), id + ' 에 5·10·15·20턴 옵션만 순서대로 있음', values.join(','));
+    ok(/<option value="5" selected>/.test(block), id + ' 기본값은 5턴');
+    ok(!/<option value="(2|4|6|8)"/.test(block), id + ' 에 2·4·6·8턴 옵션이 없음');
   }
+  ok(/id="chatMeetingProgress">최대 5턴</.test(html), '채팅방 회의 바 초기 문구가 최대 5턴');
+  ok(/id="topicMeetingProgress">최대 5턴</.test(html), '작업방 회의 바 초기 문구가 최대 5턴');
+  ok(/TURN_OPTIONS = \[5, 10, 15, 20\]/.test(app), 'app.js 가 5·10·15·20턴만 쓰도록 정의함');
+  ok(/renderMeetingBar\(room\);/.test(app), '턴 선택 change 이벤트가 회의 바를 다시 그림');
 
   ok(/styles\.css\?v=10/.test(html), 'styles.css 캐시 버스터 v=10');
-  ok(/app\.js\?v=10/.test(html), 'app.js 캐시 버스터 v=10');
+  ok(/app\.js\?v=11/.test(html), 'app.js 캐시 버스터 v=11');
   ok(/mentions\.js\?v=10/.test(html), 'mentions.js 캐시 버스터 v=10');
   ok(/viewport/.test(html) && /width=device-width/.test(html), '모바일 viewport 설정');
   ok(/board-body/.test(html) && /aria-expanded/.test(html), '분담판이 접이식(aria-expanded)으로 만들어짐');
@@ -288,6 +293,39 @@ async function domSuite(base) {
     ok(!!deleted, '작업방을 지우면 탭에서 사라짐');
     ok($('#panel-directive').hidden === false, '방을 지우면 비서실 지시로 돌아옴');
 
+    // 회의 최대 턴: 지난 회의의 값이 아니라 지금 고른 값을 보여 줌
+    const st = await (await fetch(base + '/api/state')).json();
+    const agentIds = (st.agents || []).map((a) => a.id);
+    const apiPost = (p, body) => fetch(base + p, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    let mr = await apiPost('/api/meeting', { action: 'start', room: 'chat', maxTurns: 8, order: agentIds });
+    ok(mr.status === 200, '8턴 회의를 API 로 시작함 (지난 회의 값)');
+    mr = await apiPost('/api/meeting', { action: 'stop', room: 'chat' });
+    ok(mr.status === 200, '8턴 회의를 중간에 종료함');
+
+    $('#tab-chat').click();
+    await sleep(300);
+    const idleShown = await waitFor(() => {
+      const bar = $('#chatMeetingProgress');
+      return bar && !$('#chatMeetingBar').classList.contains('live') && bar.textContent === '최대 10턴';
+    }, 9000);
+    ok(!!idleShown, '대기 중 뱃지는 지난 회의 8턴이 아니라 드롭다운 값(가장 가까운 10턴)을 보여 줌',
+      ($('#chatMeetingProgress') || {}).textContent);
+    ok(($('#chatMaxTurns') || {}).value === '10', '대기 중 드롭다운도 10턴으로 맞춰져 빈칸이 아님', ($('#chatMaxTurns') || {}).value);
+
+    $('#chatMaxTurns').value = '20';
+    $('#chatMaxTurns').dispatchEvent(new window.Event('change', { bubbles: true }));
+    ok($('#chatMeetingProgress').textContent === '최대 20턴', '드롭다운을 20턴으로 바꾸면 뱃지가 바로 최대 20턴',
+      $('#chatMeetingProgress').textContent);
+    ok(/최대 20턴/.test(($('#chatHint') || {}).textContent || ''), '안내 문구도 바로 최대 20턴으로 바뀜',
+      ($('#chatHint') || {}).textContent);
+    await sleep(2600);
+    ok($('#chatMeetingProgress').textContent === '최대 20턴', '잠시 뒤 상태를 새로 그려도 고른 값 20턴이 유지됨',
+      $('#chatMeetingProgress').textContent);
+
     ok(pageErrors.length === 0, '화면 스크립트 오류 없음', pageErrors.slice(0, 3).join(' | '));
   } finally {
     try { window.close(); } catch (_) { /* ignore */ }
@@ -302,7 +340,7 @@ async function domSuite(base) {
     await waitForServer(ctx.base, ctx.child, ctx.logs);
     let r = await fetch(ctx.base + '/');
     const html = await r.text();
-    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=10'), '서버가 새 화면을 내려줌');
+    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=11'), '서버가 새 화면을 내려줌');
     await domSuite(ctx.base);
   } catch (err) {
     failed += 1;

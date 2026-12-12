@@ -210,7 +210,7 @@ const BUILTIN_ROOMS = [
 
 function emptyMeeting() {
   return {
-    active: false, maxTurns: 4, turnCount: 0,
+    active: false, maxTurns: 5, turnCount: 0,
     order: [], nextAgentId: null,
     startedAt: null, endedAt: null, durationMinutes: DEFAULT_DURATION_MIN
   };
@@ -221,7 +221,7 @@ function normalizeMeeting(src, agents) {
   const mt = Object.assign(emptyMeeting(), src && typeof src === 'object' ? src : {});
   const ids = (Array.isArray(agents) ? agents : []).map((a) => a.id);
   mt.active = !!mt.active;
-  mt.maxTurns = clampInt(mt.maxTurns, 1, 30, 4);
+  mt.maxTurns = clampInt(mt.maxTurns, 1, 30, 5);
   mt.turnCount = clampInt(mt.turnCount, 0, 9999, 0);
   mt.durationMinutes = clampInt(mt.durationMinutes, 1, 240, DEFAULT_DURATION_MIN);
   mt.order = Array.isArray(mt.order) ? mt.order.filter((id) => ids.indexOf(id) >= 0) : [];
@@ -1096,7 +1096,7 @@ function meetingFor(roomId) {
     mt = Object.assign(emptyMeeting(), { order: store.agents.map((a) => a.id) });
     store.meetings[id] = mt;
   }
-  mt.maxTurns = clampInt(mt.maxTurns, 1, 30, 4);
+  mt.maxTurns = clampInt(mt.maxTurns, 1, 30, 5);
   mt.turnCount = clampInt(mt.turnCount, 0, 9999, 0);
   mt.durationMinutes = clampInt(mt.durationMinutes, 1, 240, DEFAULT_DURATION_MIN);
   if (!Array.isArray(mt.order) || mt.order.length === 0) mt.order = store.agents.map((a) => a.id);
@@ -2236,7 +2236,7 @@ async function postMeeting(req, res) {
     if (mt.active) {
       return fail(res, 409, 'MEETING_ALREADY_ACTIVE', '이미 회의가 진행 중입니다.', { meeting: meetingViewFor(room) });
     }
-    const maxTurns = clampInt(body.maxTurns, 1, 30, mt.maxTurns || 4);
+    const maxTurns = clampInt(body.maxTurns, 1, 30, mt.maxTurns || 5);
     const durationMinutes = clampInt(body.durationMinutes, 1, 240, mt.durationMinutes || DEFAULT_DURATION_MIN);
     let order = Array.isArray(body.order) ? body.order.map((x) => findAgent(x)).filter(Boolean).map((a) => a.id) : null;
     // order 를 비우면 지금 참여 중인(숨기지 않은) 직원 순서로 회의합니다.
@@ -2698,7 +2698,7 @@ function guideMarkdown(req, url) {
     '본문: `{ "agentId": "muse" }` → 마지막 확인 시각이 갱신되고 화면에 "연결됨"으로 표시됩니다.',
     '',
     '### POST /api/meeting',
-    '본문: `{ "action": "start", "maxTurns": 4, "order": ["muse", "pickle"] }` 또는 `{ "action": "stop" }`.',
+    '본문: `{ "action": "start", "maxTurns": 5, "order": ["muse", "pickle"] }` 또는 `{ "action": "stop" }`.',
     '회의는 정해진 턴 수를 채우거나 시간이 지나면 자동 종료됩니다.',
     '',
     '## 5. 멘션(@) 사용법',

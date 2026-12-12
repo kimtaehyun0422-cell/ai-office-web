@@ -18,6 +18,7 @@ const STORAGE = {
 
 const MAX_FILE_BYTES = 30 * 1024 * 1024;
 const MAX_FILES = 10;
+const TURN_OPTIONS = [5, 10, 15, 20];
 const BUILTIN_ROOMS = ['directive', 'chat'];
 
 const S = {
@@ -234,7 +235,24 @@ function meetingOf(room) {
   if (rec && rec.meeting) return rec.meeting;
   if (S.meetings[room]) return S.meetings[room];
   if (room === 'chat' && S.meeting) return S.meeting;
-  return { active: false, maxTurns: 4, durationMinutes: 10, order: [], orderNames: [], turnCount: 0 };
+  return { active: false, maxTurns: 5, durationMinutes: 10, order: [], orderNames: [], turnCount: 0 };
+}
+
+// 회의 최대 턴은 5·10·15·20 중에서만 고를 수 있어요.
+// 예전 회의의 4·8 같은 값이 남아 있어도 드롭다운이 빈칸이 되지 않게 가장 가까운 옵션으로 맞춥니다.
+function snapTurns(value) {
+  const n = Number(value) || 0;
+  if (TURN_OPTIONS.indexOf(n) >= 0) return n;
+  return TURN_OPTIONS.reduce((best, cur) => (Math.abs(cur - n) < Math.abs(best - n) ? cur : best), TURN_OPTIONS[0]);
+}
+
+// 회의가 대기 중일 때 화면에 보여 줄 턴 수: 사용자가 고른 값 → 드롭다운 값 → 기본 5
+function chosenTurnsOf(room, u, meeting) {
+  const choice = snapTurns(S.turnChoice[room]);
+  if (S.turnChoice[room]) return choice;
+  const fromSelect = u && u.maxTurns ? snapTurns(u.maxTurns.value) : 0;
+  if (fromSelect) return fromSelect;
+  return snapTurns(meeting && meeting.maxTurns ? meeting.maxTurns : TURN_OPTIONS[0]);
 }
 
 function boardOf(room) {
@@ -1168,12 +1186,23 @@ function renderMeetingBar(room) {
   const meeting = meetingOf(room);
   const active = !!meeting.active;
 
+  // 드롭다운을 먼저 맞춰 둬야 대기 중 뱃지·안내 문구가 같은 값을 보여 줍니다.
+  if (u.maxTurns) {
+    u.maxTurns.disabled = active;
+    const choice = S.turnChoice[room];
+    if (!active && choice) u.maxTurns.value = String(snapTurns(choice));
+    else if (!active && meeting.maxTurns && !u.maxTurns.dataset.touched) u.maxTurns.value = String(snapTurns(meeting.maxTurns));
+  }
+  const shownTurns = active
+    ? (meeting.maxTurns || chosenTurnsOf(room, u, meeting))
+    : chosenTurnsOf(room, u, meeting);
+
   u.meetingBar.classList.toggle('live', active);
   if (u.meetingState) u.meetingState.textContent = active ? '회의 진행 중' : '회의 대기 중';
   if (u.meetingProgress) {
     u.meetingProgress.textContent = active
-      ? (meeting.turnCount || 0) + ' / ' + (meeting.maxTurns || 0) + '턴'
-      : '최대 ' + (meeting.maxTurns || 4) + '턴';
+      ? (meeting.turnCount || 0) + ' / ' + shownTurns + '턴'
+      : '최대 ' + shownTurns + '턴';
   }
 
   if (u.meetingNext) {
@@ -1195,18 +1224,12 @@ function renderMeetingBar(room) {
     u.meetingToggle.textContent = active ? '회의 종료' : '회의 시작';
     u.meetingToggle.classList.toggle('stop', active);
   }
-  if (u.maxTurns) {
-    u.maxTurns.disabled = active;
-    const choice = S.turnChoice[room];
-    if (!active && choice) u.maxTurns.value = String(choice);
-    else if (!active && meeting.maxTurns && !u.maxTurns.dataset.touched) u.maxTurns.value = String(meeting.maxTurns);
-  }
 
   if (u.hint) {
     if (S.office && S.office.demo) {
       u.hint.textContent = '데모 모드로 실행 중이에요. 에이전트가 자동으로 답장하고 발언해요.';
     } else if (u.kind !== 'directive') {
-      u.hint.textContent = '회의는 최대 ' + (meeting.maxTurns || 4) + '턴, '
+      u.hint.textContent = '회의는 최대 ' + shownTurns + '턴, '
         + (meeting.durationMinutes || 10) + '분이 지나면 자동으로 끝나요.';
     }
   }
@@ -1584,7 +1607,7 @@ async function toggleMeeting(room) {
       await api('/api/meeting', { method: 'POST', body: JSON.stringify({ action: 'stop', room }) });
       toast('회의를 종료했어요.');
     } else {
-      const maxTurns = (u.maxTurns && Number(u.maxTurns.value)) || 4;
+      const maxTurns = snapTurns((u.maxTurns && Number(u.maxTurns.value)) || 5);
       S.turnChoice[room] = maxTurns;
       if (u.maxTurns) u.maxTurns.dataset.touched = '1';
       await api('/api/meeting', {
@@ -2230,8 +2253,10 @@ function init() {
     if (u.maxTurns) {
       u.maxTurns.addEventListener('change', (e) => {
         const room = roomOfKind(kind);
-        S.turnChoice[room] = Number(e.currentTarget.value) || 4;
+        S.turnChoice[room] = snapTurns(e.currentTarget.value);
         e.currentTarget.dataset.touched = '1';
+        // 대기 중에도 뱃지(최대 N턴)와 안내 문구가 바로 바뀌도록 다시 그립니다.
+        renderMeetingBar(room);
       });
     }
     if (u.boardToggle) {
