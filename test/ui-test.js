@@ -326,6 +326,11 @@ async function domSuite(base) {
     ok($('#chatMeetingProgress').textContent === '최대 20턴', '잠시 뒤 상태를 새로 그려도 고른 값 20턴이 유지됨',
       $('#chatMeetingProgress').textContent);
 
+    $('#tab-directive').click();
+    await sleep(250);
+    ok(/20턴/.test(($('#directiveMeetingHint') || {}).textContent || ''), '비서실 안내 문구도 지난 회의 값이 아니라 고른 20턴으로 바뀜',
+      ($('#directiveMeetingHint') || {}).textContent);
+
     ok(pageErrors.length === 0, '화면 스크립트 오류 없음', pageErrors.slice(0, 3).join(' | '));
   } finally {
     try { window.close(); } catch (_) { /* ignore */ }

@@ -727,12 +727,16 @@ function renderChrome() {
 
   const meeting = meetingOf('chat');
   const names = (meeting.orderNames && meeting.orderNames.length ? meeting.orderNames : visibleAgents().map((a) => a.name));
+  // 지난 회의의 턴 수가 아니라, 다음에 시작할 때 쓸 5·10·15·20 중 고른 값을 알려 줍니다.
+  const turnLabel = meeting.active
+    ? (meeting.maxTurns || TURN_OPTIONS[0])
+    : chosenTurnsOf('chat', ui('chat'), meeting);
   let meetingHint = '여러 에이전트가 번갈아 회의를 하려면 ‘에이전트 채팅방’ 탭을 열어 보세요.';
   if (names.length === 2) {
     meetingHint = names[0] + josa(names[0], '과', '와') + ' ' + names[1] + josa(names[1], '이', '가') + ' '
-      + meeting.maxTurns + '턴 번갈아 회의 후 자동 종료 (약 ' + meeting.durationMinutes + '분 소요)';
+      + turnLabel + '턴 번갈아 회의 후 자동 종료 (약 ' + meeting.durationMinutes + '분 소요)';
   } else if (names.length > 2) {
-    meetingHint = names.length + '명이 ' + meeting.maxTurns + '턴 번갈아 회의 후 자동 종료 (약 '
+    meetingHint = names.length + '명이 ' + turnLabel + '턴 번갈아 회의 후 자동 종료 (약 '
       + meeting.durationMinutes + '분 소요)';
   }
   if (du.hint) du.hint.textContent = agentName + josa(agentName, '이', '가') + ' ' + sec + '초마다 새 지시를 확인하고 답변해요.';
@@ -2257,6 +2261,7 @@ function init() {
         e.currentTarget.dataset.touched = '1';
         // 대기 중에도 뱃지(최대 N턴)와 안내 문구가 바로 바뀌도록 다시 그립니다.
         renderMeetingBar(room);
+        renderChrome();
       });
     }
     if (u.boardToggle) {
