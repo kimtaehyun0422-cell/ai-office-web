@@ -1390,7 +1390,7 @@ function roomView(rec, at) {
     id: rec.id,
     name: rec.name,
     emoji: rec.emoji,
-    type: rec.type || (rec.builtin ? 'topic' : 'topic'),
+    type: rec.type || 'topic',
     builtin: !!rec.builtin,
     deletable: !rec.builtin,
     createdAt: rec.createdAt || null,
