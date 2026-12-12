@@ -130,7 +130,7 @@ function staticSuite() {
   ok(/renderMeetingBar\(room\);/.test(app), '턴 선택 change 이벤트가 회의 바를 다시 그림');
 
   ok(/styles\.css\?v=10/.test(html), 'styles.css 캐시 버스터 v=10');
-  ok(/app\.js\?v=11/.test(html), 'app.js 캐시 버스터 v=11');
+  ok(/app\.js\?v=12/.test(html), 'app.js 캐시 버스터 v=12');
   ok(/mentions\.js\?v=10/.test(html), 'mentions.js 캐시 버스터 v=10');
   ok(/viewport/.test(html) && /width=device-width/.test(html), '모바일 viewport 설정');
   ok(/board-body/.test(html) && /aria-expanded/.test(html), '분담판이 접이식(aria-expanded)으로 만들어짐');
@@ -315,6 +315,8 @@ async function domSuite(base) {
     ok(!!idleShown, '대기 중 뱃지는 지난 회의 8턴이 아니라 드롭다운 값(가장 가까운 10턴)을 보여 줌',
       ($('#chatMeetingProgress') || {}).textContent);
     ok(($('#chatMaxTurns') || {}).value === '10', '대기 중 드롭다운도 10턴으로 맞춰져 빈칸이 아님', ($('#chatMaxTurns') || {}).value);
+    ok(/10턴/.test(($('#directiveMeetingHint') || {}).textContent || ''), '비서실 안내도 지난 8턴이 아니라 고를 수 있는 10턴으로 맞춰짐',
+      ($('#directiveMeetingHint') || {}).textContent);
 
     $('#chatMaxTurns').value = '20';
     $('#chatMaxTurns').dispatchEvent(new window.Event('change', { bubbles: true }));
@@ -345,7 +347,7 @@ async function domSuite(base) {
     await waitForServer(ctx.base, ctx.child, ctx.logs);
     let r = await fetch(ctx.base + '/');
     const html = await r.text();
-    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=11'), '서버가 새 화면을 내려줌');
+    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=12'), '서버가 새 화면을 내려줌');
     await domSuite(ctx.base);
   } catch (err) {
     failed += 1;

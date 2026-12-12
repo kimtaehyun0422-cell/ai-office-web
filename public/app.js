@@ -730,7 +730,7 @@ function renderChrome() {
   // 지난 회의의 턴 수가 아니라, 다음에 시작할 때 쓸 5·10·15·20 중 고른 값을 알려 줍니다.
   const turnLabel = meeting.active
     ? (meeting.maxTurns || TURN_OPTIONS[0])
-    : chosenTurnsOf('chat', ui('chat'), meeting);
+    : (S.turnChoice.chat ? snapTurns(S.turnChoice.chat) : snapTurns(meeting.maxTurns || TURN_OPTIONS[0]));
   let meetingHint = '여러 에이전트가 번갈아 회의를 하려면 ‘에이전트 채팅방’ 탭을 열어 보세요.';
   if (names.length === 2) {
     meetingHint = names[0] + josa(names[0], '과', '와') + ' ' + names[1] + josa(names[1], '이', '가') + ' '
