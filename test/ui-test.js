@@ -115,6 +115,15 @@ function staticSuite() {
     ok(html.includes(needle), label + ' 가 있음');
   }
 
+  // 회의 최대 턴 수: 2 · 4(기본) · 5 · 6 · 8 · 10 · 15 · 20턴
+  const turnMenu = ['2', '4', '5', '6', '8', '10', '15', '20'];
+  for (const id of ['chatMaxTurns', 'topicMaxTurns']) {
+    const block = (html.match(new RegExp('<select id="' + id + '"[\\s\\S]*?</select>')) || [''])[0];
+    const values = Array.from(block.matchAll(/<option value="(\d+)"/g)).map((m) => m[1]);
+    ok(values.join(',') === turnMenu.join(','), id + ' 에 2·4·5·6·8·10·15·20턴 옵션이 순서대로 있음', values.join(','));
+    ok(/<option value="4" selected>/.test(block), id + ' 기본값은 4턴');
+  }
+
   ok(/styles\.css\?v=10/.test(html), 'styles.css 캐시 버스터 v=10');
   ok(/app\.js\?v=10/.test(html), 'app.js 캐시 버스터 v=10');
   ok(/mentions\.js\?v=10/.test(html), 'mentions.js 캐시 버스터 v=10');

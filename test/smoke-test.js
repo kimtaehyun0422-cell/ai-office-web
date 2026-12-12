@@ -185,6 +185,19 @@ async function mainSuite() {
     });
     ok(r.status === 200 && r.json.meeting.active === false && r.json.meeting.endedAt, 'POST /api/meeting stop → 회의 종료', new Date(secondMeetingStart).toString());
 
+    r = await api('/api/meeting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'start', maxTurns: 20, order: ['muse', 'pickle'] })
+    });
+    ok(r.status === 200 && r.json.meeting.active === true && r.json.meeting.maxTurns === 20, '20턴처럼 긴 회의도 시작할 수 있음 (maxTurns 20 유지)');
+    r = await api('/api/meeting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'stop' })
+    });
+    ok(r.status === 200 && r.json.meeting.active === false, '20턴 회의도 중간에 멈출 수 있음');
+
     r = await api('/api/state');
     ok(r.status === 200 && r.json.counts.directive === 2 && r.json.counts.chat >= 6, 'GET /api/state 에 메시지 수가 반영됨');
 
