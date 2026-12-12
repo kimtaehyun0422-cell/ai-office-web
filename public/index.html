@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#ffffff">
   <title>AI 오피스</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=9">
+  <link rel="stylesheet" href="/styles.css?v=10">
 </head>
 <body>
   <div class="app">
@@ -20,18 +20,29 @@
       </div>
       <div class="topbar-actions">
         <span class="server-pill" id="serverPill"><i></i><span>서버 연결 중</span></span>
-        <button class="ghost-btn" id="settingsBtn" type="button" title="에이전트 설정">
-          <span aria-hidden="true">⚙</span><span class="ghost-label">에이전트 설정</span>
+        <button class="ghost-btn icon-only" id="backupBtn" type="button" title="대화 백업 (JSON 내려받기)" aria-label="대화 백업">
+          <span aria-hidden="true">💾</span><span class="ghost-label">백업</span>
+        </button>
+        <button class="ghost-btn icon-only" id="restoreBtn" type="button" title="백업 파일에서 복구" aria-label="대화 복구">
+          <span aria-hidden="true">📂</span><span class="ghost-label">복구</span>
+        </button>
+        <input type="file" id="restoreFile" accept=".json,application/json" hidden tabindex="-1" aria-hidden="true">
+        <button class="ghost-btn" id="settingsBtn" type="button" title="설정">
+          <span aria-hidden="true">⚙</span><span class="ghost-label">설정</span>
         </button>
       </div>
     </header>
 
-    <nav class="tabs" role="tablist" aria-label="AI 오피스 탭">
-      <button class="tab active" id="tab-directive" type="button" role="tab" aria-selected="true" aria-controls="panel-directive" data-tab="directive">
+    <nav class="tabs" role="tablist" aria-label="AI 오피스 방">
+      <button class="tab active" id="tab-directive" type="button" role="tab" aria-selected="true" aria-controls="panel-directive" data-room="directive">
         <span class="tab-emoji" aria-hidden="true">🗂</span> 비서실 지시
       </button>
-      <button class="tab" id="tab-chat" type="button" role="tab" aria-selected="false" aria-controls="panel-chat" data-tab="chat">
+      <button class="tab" id="tab-chat" type="button" role="tab" aria-selected="false" aria-controls="panel-chat" data-room="chat">
         <span class="tab-emoji" aria-hidden="true">💬</span> 에이전트 채팅방
+      </button>
+      <span class="tab-extra" id="roomTabsExtra"></span>
+      <button class="tab new-room" id="newRoomBtn" type="button" title="주제별 작업방 만들기">
+        <span aria-hidden="true">＋</span><span class="new-room-label"> 새 작업방</span>
       </button>
     </nav>
 
@@ -43,15 +54,34 @@
             <h2>비서실 지시</h2>
             <p id="directiveSub">지시를 보내면 에이전트가 확인하고 답변해요.</p>
           </div>
-          <span class="seen-badge" id="directiveSeen"><i></i> 마지막 확인 --:--:--</span>
+          <div class="room-head-right">
+            <button class="link-btn small" id="directiveLink" type="button" title="이 방으로 바로 오는 링크 복사">🔗 방 링크</button>
+            <span class="seen-badge" id="directiveSeen"><i></i> 마지막 확인 --:--:--</span>
+          </div>
         </div>
+
+        <section class="board" id="directiveBoard" aria-label="업무 분담판">
+          <button class="board-head" id="directiveBoardToggle" type="button" aria-expanded="false" aria-controls="directiveBoardBody">
+            <span class="board-label">📋 업무 분담판</span>
+            <span class="board-phase" id="directiveBoardPhase">대기</span>
+            <span class="board-summary" id="directiveBoardSummary">직원 준비 중</span>
+            <span class="board-caret" aria-hidden="true">▾</span>
+          </button>
+          <div class="board-body" id="directiveBoardBody" hidden>
+            <div class="board-members" id="directiveBoardMembers"></div>
+            <div class="board-actions">
+              <span class="board-note">역할·메모는 이 방의 답변과 회의에 반영돼요.</span>
+              <button class="mini-btn save" id="directiveBoardSave" type="button">역할 저장</button>
+            </div>
+          </div>
+        </section>
 
         <div class="chat" id="directiveChat" aria-live="polite"></div>
 
         <div class="agent-strip" id="directiveAgents" role="group" aria-label="지시할 에이전트 선택"></div>
         <div class="hints">
-          <p id="hintDirective">에이전트가 주기적으로 새 지시를 확인하고 답변해요.</p>
-          <p id="hintMeeting">여러 에이전트가 번갈아 회의를 하려면 ‘에이전트 채팅방’ 탭을 열어 보세요.</p>
+          <p id="directiveHint">에이전트가 주기적으로 새 지시를 확인하고 답변해요.</p>
+          <p id="directiveMeetingHint">여러 에이전트가 번갈아 회의를 하려면 ‘에이전트 채팅방’ 탭을 열어 보세요.</p>
         </div>
 
         <form class="composer" id="directiveForm" autocomplete="off">
@@ -80,25 +110,44 @@
             <h2>에이전트 채팅방</h2>
             <p>에이전트들이 번갈아 발언하는 회의실이에요.</p>
           </div>
-          <span class="seen-badge" id="chatSeen"><i></i> 참석 --</span>
+          <div class="room-head-right">
+            <button class="link-btn small" id="chatLink" type="button" title="이 방으로 바로 오는 링크 복사">🔗 방 링크</button>
+            <span class="seen-badge" id="chatSeen"><i></i> 참석 --</span>
+          </div>
         </div>
 
-        <div class="meeting-bar" id="meetingBar">
-          <div class="meeting-main">
-            <span class="meeting-state" id="meetingState">회의 대기 중</span>
-            <span class="meeting-progress" id="meetingProgress">최대 4턴</span>
+        <section class="board" id="chatBoard" aria-label="업무 분담판">
+          <button class="board-head" id="chatBoardToggle" type="button" aria-expanded="false" aria-controls="chatBoardBody">
+            <span class="board-label">📋 업무 분담판</span>
+            <span class="board-phase" id="chatBoardPhase">대기</span>
+            <span class="board-summary" id="chatBoardSummary">직원 준비 중</span>
+            <span class="board-caret" aria-hidden="true">▾</span>
+          </button>
+          <div class="board-body" id="chatBoardBody" hidden>
+            <div class="board-members" id="chatBoardMembers"></div>
+            <div class="board-actions">
+              <span class="board-note">역할·메모는 이 방의 답변과 회의에 반영돼요.</span>
+              <button class="mini-btn save" id="chatBoardSave" type="button">역할 저장</button>
+            </div>
           </div>
-          <div class="meeting-next" id="meetingNext">회의를 시작하면 에이전트들이 순서대로 발언해요.</div>
+        </section>
+
+        <div class="meeting-bar" id="chatMeetingBar">
+          <div class="meeting-main">
+            <span class="meeting-state" id="chatMeetingState">회의 대기 중</span>
+            <span class="meeting-progress" id="chatMeetingProgress">최대 4턴</span>
+          </div>
+          <div class="meeting-next" id="chatMeetingNext">회의를 시작하면 에이전트들이 순서대로 발언해요.</div>
           <div class="meeting-controls">
             <label class="turn-select">최대 턴
-              <select id="maxTurns" aria-label="회의 최대 턴 수">
+              <select id="chatMaxTurns" aria-label="회의 최대 턴 수">
                 <option value="2">2턴</option>
                 <option value="4" selected>4턴</option>
                 <option value="6">6턴</option>
                 <option value="8">8턴</option>
               </select>
             </label>
-            <button class="primary-btn" id="meetingToggle" type="button">회의 시작</button>
+            <button class="primary-btn" id="chatMeetingToggle" type="button">회의 시작</button>
           </div>
         </div>
 
@@ -128,38 +177,151 @@
           </div>
         </form>
       </section>
+
+      <!-- 탭 3: 주제별 작업방 (여러 방이 이 화면 하나를 함께 씁니다) -->
+      <section class="panel" id="panel-topic" role="tabpanel" aria-labelledby="tab-directive" hidden>
+        <div class="room-head">
+          <div class="room-title">
+            <h2 id="topicTitle">작업방</h2>
+            <p id="topicSub">이 주제에 관한 대화와 회의만 따로 모아요.</p>
+          </div>
+          <div class="room-head-right">
+            <button class="link-btn small" id="topicLink" type="button" title="이 방으로 바로 오는 링크 복사">🔗 방 링크</button>
+            <span class="seen-badge" id="topicSeen"><i></i> 참석 --</span>
+          </div>
+        </div>
+
+        <section class="board" id="topicBoard" aria-label="업무 분담판">
+          <button class="board-head" id="topicBoardToggle" type="button" aria-expanded="false" aria-controls="topicBoardBody">
+            <span class="board-label">📋 업무 분담판</span>
+            <span class="board-phase" id="topicBoardPhase">대기</span>
+            <span class="board-summary" id="topicBoardSummary">직원 준비 중</span>
+            <span class="board-caret" aria-hidden="true">▾</span>
+          </button>
+          <div class="board-body" id="topicBoardBody" hidden>
+            <div class="board-members" id="topicBoardMembers"></div>
+            <div class="board-actions">
+              <span class="board-note">역할·메모는 이 방의 답변과 회의에 반영돼요.</span>
+              <button class="mini-btn save" id="topicBoardSave" type="button">역할 저장</button>
+            </div>
+          </div>
+        </section>
+
+        <div class="meeting-bar" id="topicMeetingBar">
+          <div class="meeting-main">
+            <span class="meeting-state" id="topicMeetingState">회의 대기 중</span>
+            <span class="meeting-progress" id="topicMeetingProgress">최대 4턴</span>
+          </div>
+          <div class="meeting-next" id="topicMeetingNext">회의를 시작하면 에이전트들이 순서대로 발언해요.</div>
+          <div class="meeting-controls">
+            <label class="turn-select">최대 턴
+              <select id="topicMaxTurns" aria-label="회의 최대 턴 수">
+                <option value="2">2턴</option>
+                <option value="4" selected>4턴</option>
+                <option value="6">6턴</option>
+                <option value="8">8턴</option>
+              </select>
+            </label>
+            <button class="primary-btn" id="topicMeetingToggle" type="button">회의 시작</button>
+          </div>
+        </div>
+
+        <div class="chat" id="topicChat" aria-live="polite"></div>
+
+        <div class="agent-strip" id="topicAgents" role="group" aria-label="회의 참석 에이전트"></div>
+        <div class="hints">
+          <p id="topicHint">@이름 으로 부르면 그 직원이 답해요. 회의를 시작하면 순서대로 발언해요.</p>
+          <p id="topicTurnHint">방 이름과 아이콘은 탭의 ⋯ 버튼에서 바꾸거나 지울 수 있어요.</p>
+        </div>
+
+        <form class="composer" id="topicForm" autocomplete="off">
+          <div class="composer-chips" id="topicChips" hidden></div>
+          <div class="mention-bar" id="topicMentions" role="group" aria-label="멘션 넣기"></div>
+          <div class="mention-pop" id="topicMentionPop" role="listbox" aria-label="멘션할 에이전트 선택" hidden></div>
+          <div class="composer-box">
+            <button type="button" class="attach-btn" id="topicAttach" aria-label="사진 또는 파일 첨부" title="사진/파일 첨부 (붙여넣기·드래그도 가능)">
+              <span aria-hidden="true">📎</span>
+            </button>
+            <input type="file" id="topicFile" class="attach-input" multiple tabindex="-1" aria-hidden="true">
+            <textarea id="topicInput" rows="1" maxlength="4000" placeholder="이 작업방에 남길 말을 입력하세요" aria-label="작업방 메시지"></textarea>
+            <button type="submit" class="send-btn" id="topicSend" disabled>전송</button>
+          </div>
+          <div class="composer-foot">
+            <span class="counter"><b id="topicCount">0</b> / 4000</span>
+            <span class="composer-note">Enter 전송 · @ 로 부르기 · 사진은 Ctrl+V / 드래그</span>
+          </div>
+        </form>
+      </section>
     </main>
   </div>
 
-  <!-- 에이전트 설정 -->
+  <!-- 설정 -->
   <dialog class="dialog" id="settingsDialog" aria-labelledby="settingsTitle">
     <div class="dialog-card">
       <header class="dialog-head">
         <div>
-          <h3 id="settingsTitle">에이전트 설정</h3>
-          <p>이름과 역할은 언제든 바꿀 수 있어요.</p>
+          <h3 id="settingsTitle">설정</h3>
+          <p>호칭·알림·직원·백업을 여기서 관리해요.</p>
         </div>
         <button class="icon-btn" type="button" id="settingsClose" aria-label="닫기">✕</button>
       </header>
 
       <div class="dialog-body">
-        <div id="agentEditor" class="agent-editor"></div>
+        <section class="settings-block">
+          <h4>👤 내 호칭</h4>
+          <p>AI 직원이 나를 부를 때 쓰는 이름이에요. (기본: 사용자)</p>
+          <div class="field-row">
+            <label>호칭<input id="nicknameInput" maxlength="20" placeholder="예: 대표님" autocomplete="off"></label>
+            <button class="mini-btn save" id="nicknameSave" type="button">저장</button>
+          </div>
+        </section>
 
-        <button class="add-agent-btn" id="addAgentBtn" type="button">+ 에이전트 추가</button>
-        <form class="add-agent-form" id="addAgentForm" hidden>
-          <div class="field-row">
-            <label>이름<input name="name" maxlength="40" placeholder="예: 단비" required></label>
-            <label>역할<input name="role" maxlength="60" placeholder="예: 피클AI 비서"></label>
+        <section class="settings-block">
+          <h4>🔔 응답 알림</h4>
+          <p>AI 답장이 도착하면 브라우저 알림으로 알려드려요. (탭이 뒤에 있을 때)</p>
+          <div class="notify-row">
+            <label class="switch">
+              <input type="checkbox" id="notifyToggle">
+              <span class="switch-track" aria-hidden="true"></span>
+              <span class="switch-label">응답 알림 켜기</span>
+            </label>
+            <button class="ghost-btn" id="notifyPermission" type="button">알림 권한 요청</button>
+            <span class="notify-state" id="notifyState">권한 확인 중</span>
           </div>
-          <div class="field-row">
-            <label>아이콘<input name="emoji" maxlength="8" placeholder="🤖"></label>
-            <label>확인 주기(초)<input name="heartbeatSec" type="number" min="5" max="3600" value="25"></label>
+        </section>
+
+        <section class="settings-block">
+          <h4>🧑‍🤝‍🧑 AI 직원</h4>
+          <p>쓰지 않는 직원은 숨겨서 목록·멘션·@all 에서 뺄 수 있어요. 언제든 다시 켤 수 있습니다.</p>
+          <div id="agentEditor" class="agent-editor"></div>
+
+          <button class="add-agent-btn" id="addAgentBtn" type="button">+ 에이전트 추가</button>
+          <form class="add-agent-form" id="addAgentForm" hidden>
+            <div class="field-row">
+              <label>이름<input name="name" maxlength="40" placeholder="예: 단비" required></label>
+              <label>역할<input name="role" maxlength="60" placeholder="예: 피클AI 비서"></label>
+            </div>
+            <div class="field-row">
+              <label>아이콘<input name="emoji" maxlength="8" placeholder="🤖"></label>
+              <label>확인 주기(초)<input name="heartbeatSec" type="number" min="5" max="3600" value="25"></label>
+            </div>
+            <div class="add-actions">
+              <button type="button" class="ghost-btn" id="addAgentCancel">취소</button>
+              <button type="submit" class="primary-btn">추가하기</button>
+            </div>
+          </form>
+          <div class="api-agents" id="apiAgents"></div>
+        </section>
+
+        <section class="settings-block">
+          <h4>💾 대화 백업</h4>
+          <p>모든 방·메시지·회의·업무 분담판을 JSON 한 파일로 저장해요. 서버가 다시 시작돼도 이 파일로 되살릴 수 있어요.</p>
+          <div class="backup-row">
+            <button class="ghost-btn" id="backupBtn2" type="button">💾 백업 내려받기</button>
+            <button class="ghost-btn" id="restoreBtn2" type="button">📂 백업에서 복구</button>
           </div>
-          <div class="add-actions">
-            <button type="button" class="ghost-btn" id="addAgentCancel">취소</button>
-            <button type="submit" class="primary-btn">추가하기</button>
-          </div>
-        </form>
+          <p class="muted" id="backupHint">복구하면 지금 대화가 백업 파일의 상태로 바뀝니다.</p>
+        </section>
 
         <section class="guide-box">
           <h4>AI 에이전트 연결</h4>
@@ -178,9 +340,34 @@
     </div>
   </dialog>
 
+  <!-- 방 만들기 / 이름 바꾸기 / 지우기 -->
+  <dialog class="dialog" id="roomDialog" aria-labelledby="roomDialogTitle">
+    <form class="dialog-card" id="roomForm" autocomplete="off">
+      <header class="dialog-head">
+        <div>
+          <h3 id="roomDialogTitle">새 작업방</h3>
+          <p id="roomDialogDesc">주제별로 대화·회의를 따로 모아요.</p>
+        </div>
+        <button class="icon-btn" type="button" id="roomDialogClose" aria-label="닫기">✕</button>
+      </header>
+      <div class="dialog-body">
+        <div class="field-row">
+          <label>방 이름<input id="roomNameInput" maxlength="40" placeholder="예: 오키나와 여행" required></label>
+          <label>아이콘<input id="roomEmojiInput" maxlength="4" placeholder="🗂"></label>
+        </div>
+        <div class="add-actions">
+          <button type="button" class="mini-btn danger" id="roomDeleteBtn" hidden>방 삭제</button>
+          <span class="spacer"></span>
+          <button type="button" class="ghost-btn" id="roomCancelBtn">취소</button>
+          <button type="submit" class="primary-btn" id="roomSaveBtn">만들기</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/mentions.js?v=9"></script>
-  <script src="/app.js?v=9"></script>
+  <script src="/mentions.js?v=10"></script>
+  <script src="/app.js?v=10"></script>
 </body>
 </html>

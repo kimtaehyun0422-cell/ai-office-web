@@ -19,6 +19,10 @@ const crypto = require('crypto');
 const Mentions = require('./public/mentions.js');
 // Google Gemini 직원(제미나이) — 순수 fetch 로만 부릅니다. (외부 패키지 없음)
 const Gemini = require('./lib/gemini.js');
+// LG 엑사원(K-EXAONE) 직원 — OpenAI 호환 API
+const Exaone = require('./lib/exaone.js');
+// NVIDIA NIM 직원 — OpenAI 호환 API
+const Nvidia = require('./lib/nvidia.js');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -47,9 +51,44 @@ const GEMINI_FALLBACK_MODELS = String(process.env.GEMINI_MODEL_FALLBACKS || 'gem
 // 이번 실행에서 실제로 답한 모델 (기본은 GEMINI_MODEL)
 let geminiActiveModel = GEMINI_MODEL;
 
+// LG 엑사원(K-EXAONE) 직원 설정 (키가 없으면 기능이 조용히 꺼진 채 기존 동작 그대로)
+const EXAONE_API_KEY = String(process.env.EXAONE_API_KEY || '').trim();
+const EXAONE_MODEL = String(process.env.EXAONE_MODEL || '').trim() || Exaone.DEFAULT_MODEL;
+const EXAONE_API_URL = String(process.env.EXAONE_API_URL || '').trim() || Exaone.API_BASE;
+const EXAONE_TIMEOUT_MS = clampInt(process.env.EXAONE_TIMEOUT_MS, 2000, 120000, Exaone.DEFAULT_TIMEOUT_MS);
+const EXAONE_ENABLED = !!EXAONE_API_KEY;
+const EXAONE_CONTEXT = Exaone.CONTEXT_MESSAGES;
+const EXAONE_MAX_REPLY = 1500;
+// 엑사원 모델 이름이 바뀌었을 때를 대비한 예비 모델 (모델 없음 오류일 때만 시도)
+const EXAONE_FALLBACK_MODELS = String(process.env.EXAONE_MODEL_FALLBACKS || 'k-exaone,k-exaone-2.5')
+  .split(',').map((s) => s.trim()).filter(Boolean);
+let exaoneActiveModel = EXAONE_MODEL;
+
+// NVIDIA NIM 직원 설정
+const NVIDIA_API_KEY = String(process.env.NVIDIA_API_KEY || '').trim();
+const NVIDIA_MODEL = String(process.env.NVIDIA_MODEL || '').trim() || Nvidia.DEFAULT_MODEL;
+const NVIDIA_API_URL = String(process.env.NVIDIA_API_URL || '').trim() || Nvidia.API_BASE;
+const NVIDIA_TIMEOUT_MS = clampInt(process.env.NVIDIA_TIMEOUT_MS, 2000, 120000, Nvidia.DEFAULT_TIMEOUT_MS);
+const NVIDIA_ENABLED = !!NVIDIA_API_KEY;
+const NVIDIA_CONTEXT = Nvidia.CONTEXT_MESSAGES;
+const NVIDIA_MAX_REPLY = 1200;
+const NVIDIA_FALLBACK_MODELS = String(process.env.NVIDIA_MODEL_FALLBACKS
+  || 'meta/llama-3.1-70b-instruct,meta/llama-3.1-8b-instruct,mistralai/mistral-7b-instruct-v0.3')
+  .split(',').map((s) => s.trim()).filter(Boolean);
+let nvidiaActiveModel = NVIDIA_MODEL;
+
 const MAX_TEXT = 4000;
 const MAX_MESSAGES = 2000;
-const MAX_AGENTS = 5;
+// 기본 직원(피클AI·메타 뮤즈) + API 직원(제미나이·엑사원·엔비디아)까지 5명이 기본이라
+// 사용자가 직접 추가할 여유까지 두고 8명으로 잡습니다.
+const MAX_AGENTS = 8;
+// 주제별 작업방은 30개까지
+const MAX_ROOMS = 30;
+const MAX_ROOM_NAME = 40;
+const MAX_NICKNAME = 20;
+const MAX_ASSIGN_ROLE = 60;
+const MAX_ASSIGN_NOTE = 200;
+const DEFAULT_NICKNAME = '사용자';
 
 // 첨부 한도는 기본 30MB 입니다. 호스팅 메모리에 맞춰 바꾸고 싶으면
 // OFFICE_MAX_UPLOAD_BYTES=52428800 처럼 바이트 수를 넣으면 됩니다. (1KB 미만 값은 무시)
@@ -61,6 +100,8 @@ function envUploadBytes(fallback) {
 const MAX_UPLOAD_BYTES = envUploadBytes(DEFAULT_MAX_UPLOAD_BYTES);
 // base64 는 4/3 로 부풀어 오릅니다. 30MB → 45MB 이고, 작은 한도에서도 JSON 본문이 들어가도록 최소 1MB 를 둡니다.
 const MAX_UPLOAD_BODY = Math.max(1024 * 1024, Math.round(MAX_UPLOAD_BYTES * 1.5));
+// 백업 파일은 메시지 2000건까지 담기므로 넉넉히 받습니다.
+const MAX_BACKUP_BODY = 24 * 1024 * 1024;
 // 화면·안내서에 보이는 한도 표기 (30MB / 512KB 처럼)
 function uploadLimitLabel(bytes) {
   if (bytes >= 1024 * 1024) return Math.round(bytes / 1024 / 1024) + 'MB';
@@ -161,27 +202,107 @@ function agoSec(iso) {
 
 /* ------------------------------- 저장소 ------------------------------- */
 
-function defaultStore() {
+// 기본 방 2개 (지우거나 이름을 바꿀 수 없음)
+const BUILTIN_ROOMS = [
+  { id: 'directive', name: '비서실 지시', emoji: '🗂', type: 'directive' },
+  { id: 'chat', name: '에이전트 채팅방', emoji: '💬', type: 'chat' }
+];
+
+function emptyMeeting() {
   return {
-    version: 1,
-    createdAt: nowIso(),
-    settings: { title: 'AI 오피스', pollSeconds: DEFAULT_HEARTBEAT },
-    agents: [
-      {
-        id: 'muse', name: '메타 뮤즈', role: 'Meta Muse', subtitle: '아이디어 · 기획',
-        emoji: '🎧', color: '#7c5cf0', heartbeatSec: DEFAULT_HEARTBEAT, lastSeen: null
-      },
-      {
-        id: 'pickle', name: '피클AI', role: 'Pickle AI', subtitle: '실행 · 정리',
-        emoji: '🥒', color: '#2f9e5f', heartbeatSec: DEFAULT_HEARTBEAT, lastSeen: null
-      }
-    ],
-    messages: [],
-    meeting: {
-      active: false, maxTurns: 4, turnCount: 0,
-      order: ['muse', 'pickle'], nextAgentId: null,
-      startedAt: null, endedAt: null, durationMinutes: DEFAULT_DURATION_MIN
+    active: false, maxTurns: 4, turnCount: 0,
+    order: [], nextAgentId: null,
+    startedAt: null, endedAt: null, durationMinutes: DEFAULT_DURATION_MIN
+  };
+}
+
+// 저장소를 읽을 때 쓰는 회의 상태 정리 (전역 store 를 건드리지 않는 순수 함수)
+function normalizeMeeting(src, agents) {
+  const mt = Object.assign(emptyMeeting(), src && typeof src === 'object' ? src : {});
+  const ids = (Array.isArray(agents) ? agents : []).map((a) => a.id);
+  mt.active = !!mt.active;
+  mt.maxTurns = clampInt(mt.maxTurns, 1, 30, 4);
+  mt.turnCount = clampInt(mt.turnCount, 0, 9999, 0);
+  mt.durationMinutes = clampInt(mt.durationMinutes, 1, 240, DEFAULT_DURATION_MIN);
+  mt.order = Array.isArray(mt.order) ? mt.order.filter((id) => ids.indexOf(id) >= 0) : [];
+  mt.order = Array.from(new Set(mt.order));
+  if (!mt.order.length) mt.order = ids.slice();
+  mt.nextAgentId = mt.nextAgentId && ids.indexOf(mt.nextAgentId) >= 0 ? mt.nextAgentId : null;
+  if (mt.active && !mt.nextAgentId) mt.nextAgentId = mt.order[mt.turnCount % mt.order.length] || null;
+  if (!mt.active) mt.nextAgentId = null;
+  mt.startedAt = mt.startedAt || null;
+  mt.endedAt = mt.endedAt || null;
+  return mt;
+}
+
+function cleanRoomName(raw, fallback) {
+  const name = String(raw === undefined || raw === null ? '' : raw)
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const value = name || fallback || '새 작업방';
+  return Array.from(value).slice(0, MAX_ROOM_NAME).join('');
+}
+
+function cleanEmoji(raw, fallback) {
+  const value = String(raw === undefined || raw === null ? '' : raw).trim();
+  if (!value) return fallback || '🗂';
+  return Array.from(value).slice(0, 4).join('');
+}
+
+function cleanNickname(raw) {
+  const value = String(raw === undefined || raw === null ? '' : raw)
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!value) return DEFAULT_NICKNAME;
+  return Array.from(value).slice(0, MAX_NICKNAME).join('');
+}
+
+// 방마다 직원별 담당 역할/메모
+function cleanAssignments(raw, agents) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const a of agents) {
+    const item = raw[a.id];
+    if (!item || typeof item !== 'object') continue;
+    const role = String(item.role === undefined || item.role === null ? '' : item.role).trim().slice(0, MAX_ASSIGN_ROLE);
+    const note = String(item.note === undefined || item.note === null ? '' : item.note).trim().slice(0, MAX_ASSIGN_NOTE);
+    if (role || note) out[a.id] = { role, note };
+  }
+  return out;
+}
+
+function defaultStore() {
+  const createdAt = nowIso();
+  const agents = [
+    {
+      id: 'muse', name: '메타 뮤즈', role: 'Meta Muse', subtitle: '아이디어 · 기획',
+      emoji: '🎧', color: '#7c5cf0', heartbeatSec: DEFAULT_HEARTBEAT, lastSeen: null
     },
+    {
+      id: 'pickle', name: '피클AI', role: 'Pickle AI', subtitle: '실행 · 정리',
+      emoji: '🥒', color: '#2f9e5f', heartbeatSec: DEFAULT_HEARTBEAT, lastSeen: null
+    }
+  ];
+  const roomList = BUILTIN_ROOMS.map((r) => ({
+    id: r.id, name: r.name, emoji: r.emoji, type: r.type, builtin: true,
+    createdAt, assignments: {}
+  }));
+  const order = agents.map((a) => a.id);
+  const meetings = {};
+  for (const r of roomList) meetings[r.id] = Object.assign(emptyMeeting(), { order: order.slice() });
+
+  return {
+    version: 2,
+    createdAt,
+    settings: { title: 'AI 오피스', pollSeconds: DEFAULT_HEARTBEAT, userNickname: DEFAULT_NICKNAME },
+    agents,
+    messages: [],
+    roomList,
+    meetings,
+    // 예전 프로그램·스크립트가 store.meeting 을 읽어도 되도록 chat 방 회의를 그대로 비춥니다.
+    meeting: meetings.chat,
     seq: 0
   };
 }
@@ -198,9 +319,13 @@ function migrate(s) {
   const base = defaultStore();
   if (!s || typeof s !== 'object') return base;
 
-  s.version = s.version || 1;
+  s.version = 2;
   s.settings = Object.assign({}, base.settings, s.settings || {});
   s.settings.pollSeconds = clampInt(s.settings.pollSeconds, 5, 600, DEFAULT_HEARTBEAT);
+  s.settings.userNickname = cleanNickname(s.settings.userNickname);
+  s.settings.hiddenAgents = Array.isArray(s.settings.hiddenAgents)
+    ? Array.from(new Set(s.settings.hiddenAgents.map((x) => String(x)).filter(Boolean))).slice(0, 40)
+    : [];
 
   if (!Array.isArray(s.agents) || s.agents.length === 0) s.agents = base.agents;
   s.agents = s.agents.slice(0, MAX_AGENTS).map((a, i) => {
@@ -235,7 +360,7 @@ function migrate(s) {
       const mentionInfo = Mentions.parseMentions(text, s.agents);
       return {
         id: Number(m.id) || 0,
-        room: m.room === 'chat' ? 'chat' : 'directive',
+        room: String(m.room || 'directive'),
         sender: String(m.sender || (m.isAgent ? 'agent' : 'user')),
         senderName: String(m.senderName || ''),
         target: m.target ? String(m.target) : null,
@@ -256,19 +381,51 @@ function migrate(s) {
   const maxId = s.messages.reduce((m, x) => Math.max(m, x.id), 0);
   s.seq = Math.max(Number(s.seq) || 0, maxId);
 
-  s.meeting = Object.assign({}, base.meeting, s.meeting || {});
-  s.meeting.maxTurns = clampInt(s.meeting.maxTurns, 1, 30, 4);
-  s.meeting.turnCount = clampInt(s.meeting.turnCount, 0, 9999, 0);
-  s.meeting.durationMinutes = clampInt(s.meeting.durationMinutes, 1, 240, DEFAULT_DURATION_MIN);
-  if (!Array.isArray(s.meeting.order) || s.meeting.order.length === 0) {
-    s.meeting.order = s.agents.map((a) => a.id);
+  /* ---- 방 목록 (기본 방 2개 + 주제별 작업방) ---- */
+  const incomingRooms = Array.isArray(s.roomList) ? s.roomList : [];
+  const roomList = BUILTIN_ROOMS.map((r) => {
+    const found = incomingRooms.find((x) => x && x.id === r.id) || {};
+    return {
+      id: r.id,
+      name: r.name,
+      emoji: r.emoji,
+      type: r.type,
+      builtin: true,
+      createdAt: found.createdAt || s.createdAt || nowIso(),
+      assignments: cleanAssignments(found.assignments, s.agents)
+    };
+  });
+  const seenRoomIds = new Set(roomList.map((r) => r.id));
+  for (const raw of incomingRooms) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = String(raw.id || '').trim();
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(id) || seenRoomIds.has(id)) continue;
+    if (raw.builtin) continue;
+    seenRoomIds.add(id);
+    roomList.push({
+      id,
+      name: cleanRoomName(raw.name, '새 작업방'),
+      emoji: cleanEmoji(raw.emoji, '🗂'),
+      type: 'topic',
+      builtin: false,
+      createdAt: raw.createdAt || nowIso(),
+      assignments: cleanAssignments(raw.assignments, s.agents)
+    });
+    if (roomList.length >= MAX_ROOMS + BUILTIN_ROOMS.length) break;
   }
-  s.meeting.order = s.meeting.order.filter((id) => s.agents.some((a) => a.id === id));
-  if (s.meeting.order.length === 0) s.meeting.order = s.agents.map((a) => a.id);
-  if (s.meeting.active && !s.meeting.nextAgentId) {
-    s.meeting.nextAgentId = s.meeting.order[s.meeting.turnCount % s.meeting.order.length];
+  s.roomList = roomList;
+
+  /* ---- 방마다 독립된 회의 상태 ---- */
+  const rawMeetings = (s.meetings && typeof s.meetings === 'object' && !Array.isArray(s.meetings)) ? s.meetings : {};
+  const legacyChat = (s.meeting && typeof s.meeting === 'object') ? s.meeting : null;
+  const meetings = {};
+  for (const r of s.roomList) {
+    const source = rawMeetings[r.id] || (r.id === 'chat' ? legacyChat : null) || {};
+    meetings[r.id] = normalizeMeeting(source, s.agents);
   }
-  if (!s.meeting.active) s.meeting.nextAgentId = null;
+  s.meetings = meetings;
+  // 기존 외부 봇·스크립트 호환: 최상위 meeting 은 chat 방 회의를 그대로 가리킵니다.
+  s.meeting = s.meetings.chat;
 
   return s;
 }
@@ -310,61 +467,112 @@ function saveStore(store) {
 
 let store = loadStore();
 
-/* ------------------------------ Gemini 직원 ------------------------------ */
+/* --------------------------- AI 직원 자동 응답 엔진 --------------------------- */
+/*
+ * 제미나이(Google) · 엑사원(LG) · 엔비디아(NVIDIA)는 서버가 직접 운영하는 직원입니다.
+ * 키가 없으면 그 직원은 조용히 꺼지고, 나머지 기능(지시·회의·멘션)은 그대로 동작합니다.
+ *
+ * - 지시실(directive): target 이 나이거나 @이름/@all 로 불렸을 때 한 번 답합니다.
+ * - 회의방(chat)·작업방(topic): 회의가 진행 중이면 내 차례일 때만, 아니면 @이름 으로 불렸을 때 답합니다.
+ * - 에이전트끼리 무한 핑퐁하지 않도록, 회의 밖에서는 다른 직원의 발언에 반응하지 않습니다.
+ */
 
-// 키가 있을 때만 이 객체가 의미를 갖습니다. (없으면 자동 응답을 아예 열지 않음)
-const geminiClient = GEMINI_ENABLED
-  ? Gemini.createClient({ apiKey: GEMINI_API_KEY, model: GEMINI_MODEL, baseUrl: GEMINI_API_URL, timeoutMs: GEMINI_TIMEOUT_MS })
-  : null;
+const autoAgents = [];
 
-// 한 번에 하나씩만 답하게 해서 같은 지시에 여러 번 답하는 일을 막습니다.
-const geminiState = { queue: [], busy: false, handled: new Set() };
-
-function geminiAgent() {
-  return store.agents.find((a) => a.id === Gemini.AGENT_ID) || null;
+function registerAutoAgent(def) {
+  const auto = {
+    id: def.id,
+    label: def.label || def.module.AGENT.name,
+    module: def.module,
+    format: def.format || 'openai',
+    enabled: !!def.enabled,
+    client: def.client || null,
+    activeModel: def.model,
+    configuredModel: def.model,
+    fallbacks: Array.isArray(def.fallbacks) ? def.fallbacks.slice() : [],
+    contextLimit: def.contextLimit || def.module.CONTEXT_MESSAGES || 12,
+    maxReply: def.maxReply || 1500,
+    maxOutputTokens: def.maxOutputTokens || 1024,
+    state: { queue: [], busy: false, handled: new Set() }
+  };
+  autoAgents.push(auto);
+  return auto;
 }
 
-function geminiEnabledHere() {
-  return GEMINI_ENABLED && !!geminiAgent();
+function autoAgentById(id) {
+  const key = String(id || '');
+  return autoAgents.find((a) => a.id === key) || null;
 }
 
-// 서버 시작 시 agents 목록에 제미나이를 넣고, 회의 순서에도 끼워 넣습니다.
-function ensureGeminiAgent() {
-  if (!GEMINI_ENABLED) return false;
-  let agent = geminiAgent();
+function autoStaffAgent(autoOrId) {
+  const auto = typeof autoOrId === 'string' ? autoAgentById(autoOrId) : autoOrId;
+  if (!auto) return null;
+  return store.agents.find((a) => a.id === auto.id) || null;
+}
+
+function autoEnabledHere(autoOrId) {
+  const auto = typeof autoOrId === 'string' ? autoAgentById(autoOrId) : autoOrId;
+  if (!auto || !auto.enabled || !auto.client) return false;
+  return !!autoStaffAgent(auto);
+}
+
+// 모든 방(기본 방 2개 + 주제별 작업방)의 id
+function allRoomIds() {
+  return (Array.isArray(store.roomList) ? store.roomList : []).map((r) => r.id);
+}
+
+// 서버 시작 시 직원을 agents 목록에 넣고, 모든 방의 회의 순서에도 끼워 넣습니다.
+function ensureAutoAgent(autoOrId) {
+  const auto = typeof autoOrId === 'string' ? autoAgentById(autoOrId) : autoOrId;
+  if (!auto || !auto.enabled) return false;
+  let agent = autoStaffAgent(auto);
   let changed = false;
   if (!agent) {
     if (store.agents.length >= MAX_AGENTS) {
-      console.warn('[AI 오피스] 제미나이를 넣지 못했습니다. 에이전트가 이미 ' + MAX_AGENTS + '명입니다.');
+      console.warn('[AI 오피스] ' + auto.label + ' 을(를) 넣지 못했습니다. 에이전트가 이미 ' + MAX_AGENTS + '명입니다.');
       return false;
     }
-    agent = Object.assign({}, Gemini.AGENT, { lastSeen: nowIso() });
+    agent = Object.assign({}, auto.module.AGENT, { lastSeen: nowIso() });
     store.agents.push(agent);
     changed = true;
   }
-  if (!store.meeting.order.includes(agent.id)) {
-    store.meeting.order.push(agent.id);
-    if (store.meeting.active && !store.meeting.nextAgentId) {
-      store.meeting.nextAgentId = store.meeting.order[store.meeting.turnCount % store.meeting.order.length];
+  for (const roomId of allRoomIds()) {
+    const mt = meetingFor(roomId);
+    if (mt.order.indexOf(agent.id) < 0) {
+      mt.order.push(agent.id);
+      if (mt.active && !mt.nextAgentId) mt.nextAgentId = mt.order[mt.turnCount % mt.order.length];
+      changed = true;
     }
-    changed = true;
   }
   agent.lastSeen = nowIso();
   if (changed) saveStore(store);
   return true;
 }
 
+function ensureAllAutoAgents() {
+  let any = false;
+  for (const auto of autoAgents) {
+    if (!auto.enabled) continue;
+    if (ensureAutoAgent(auto)) any = true;
+  }
+  return any;
+}
+
 // 화면에서 '연결됨'으로 보이도록 heartbeat 를 스스로 유지합니다.
-// (디스크에는 2분에 한 번만 적고, 그 사이에는 메모리의 lastSeen 만 갱신합니다.
-//  메시지가 오가면 어차피 saveStore 가 함께 저장합니다.)
-function startGeminiHeartbeat() {
-  if (!GEMINI_ENABLED) return;
+// (디스크에는 2분에 한 번만 적고, 그 사이에는 메모리의 lastSeen 만 갱신합니다.)
+function startAutoHeartbeats() {
+  const running = autoAgents.filter((a) => a.enabled);
+  if (!running.length) return;
   let savedAt = 0;
   const beat = () => {
-    const agent = geminiAgent();
-    if (!agent) return;
-    agent.lastSeen = nowIso();
-    if (nowMs() - savedAt >= 120000) {
+    let touched = false;
+    for (const auto of running) {
+      const agent = autoStaffAgent(auto);
+      if (!agent) continue;
+      agent.lastSeen = nowIso();
+      touched = true;
+    }
+    if (touched && nowMs() - savedAt >= 120000) {
       savedAt = nowMs();
       saveStore(store);
     }
@@ -374,46 +582,44 @@ function startGeminiHeartbeat() {
   if (typeof timer.unref === 'function') timer.unref();
 }
 
-// 글 안에 @제미나이 · @gemini · @all 이 있는지 (@all 은 parseMentions 가 all 로 잡아 줍니다)
-function mentionsGemini(text) {
-  const agent = geminiAgent();
+// 글 안에 @이름 · @id · @all 이 있는지 (@all 은 parseMentions 가 all 로 잡아 줍니다)
+function mentionsAuto(text, autoOrId) {
+  const auto = typeof autoOrId === 'string' ? autoAgentById(autoOrId) : autoOrId;
+  const agent = autoStaffAgent(auto);
   if (!agent) return false;
   const info = Mentions.parseMentions(String(text || ''), [agent]);
-  return !!info.all || info.ids.includes(agent.id);
+  return !!info.all || info.ids.indexOf(agent.id) >= 0;
 }
 
-/**
- * 제미나이에게 답을 시킵니다.
- * mode: 'directive' (1:1 지시) · 'chat' (회의방 일반 멘션) · 'meeting' (회의 차례)
- */
-function enqueueGeminiReply(item) {
-  if (!geminiEnabledHere() || !item) return false;
+function enqueueAutoReply(autoOrId, item) {
+  const auto = typeof autoOrId === 'string' ? autoAgentById(autoOrId) : autoOrId;
+  if (!auto || !autoEnabledHere(auto) || !item) return false;
   const key = item.triggerId ? String(item.triggerId) : '';
-  if (key && geminiState.handled.has(key)) return false;
+  if (key && auto.state.handled.has(key)) return false;
   if (key) {
-    geminiState.handled.add(key);
-    if (geminiState.handled.size > 500) geminiState.handled.clear();
+    auto.state.handled.add(key);
+    if (auto.state.handled.size > 500) auto.state.handled.clear();
   }
-  geminiState.queue.push(item);
-  processGeminiQueue();
+  auto.state.queue.push(item);
+  processAutoQueue(auto);
   return true;
 }
 
-async function processGeminiQueue() {
-  if (geminiState.busy) return;
-  geminiState.busy = true;
+async function processAutoQueue(auto) {
+  if (!auto || auto.state.busy) return;
+  auto.state.busy = true;
   try {
-    while (geminiState.queue.length) {
-      const item = geminiState.queue.shift();
+    while (auto.state.queue.length) {
+      const item = auto.state.queue.shift();
       try {
-        await replyAsGemini(item);
+        await replyAsAuto(auto, item);
       } catch (err) {
         // 오류는 로그만 남기고 서버는 계속 돌아갑니다.
-        console.error('[AI 오피스] 제미나이 응답 실패:', err && err.message ? err.message : err);
+        console.error('[AI 오피스] ' + auto.label + ' 응답 실패:', err && err.message ? err.message : err);
       }
     }
   } finally {
-    geminiState.busy = false;
+    auto.state.busy = false;
   }
 }
 
@@ -422,59 +628,108 @@ function isModelUnavailable(err) {
   if (!err) return false;
   if (err.status === 404) return true;
   const msg = String(err.message || '').toLowerCase();
-  return /not found|not_found|is not supported|no longer available|does not exist|unknown model|unsupported model/.test(msg);
+  return /not found|not_found|is not supported|no longer available|does not exist|unknown model|unsupported model|invalid model|deprecated/.test(msg);
 }
 
-async function generateWithModelFallback(request) {
-  const models = [geminiActiveModel].concat(GEMINI_FALLBACK_MODELS)
+async function generateWithFallback(auto, request) {
+  const models = [auto.activeModel].concat(auto.fallbacks)
     .filter((m, i, arr) => m && arr.indexOf(m) === i);
   let lastErr = null;
   for (const model of models) {
     try {
-      const result = await geminiClient.generate(Object.assign({}, request, { model }));
-      if (result.model && result.model !== geminiActiveModel) {
-        geminiActiveModel = result.model;
-        console.log('[AI 오피스] 제미나이는 ' + geminiActiveModel + ' 모델로 답합니다.');
+      const result = await auto.client.generate(Object.assign({}, request, { model }));
+      if (result.model && result.model !== auto.activeModel) {
+        auto.activeModel = result.model;
+        console.log('[AI 오피스] ' + auto.label + ' 은(는) ' + auto.activeModel + ' 모델로 답합니다.');
       }
       return result;
     } catch (err) {
       lastErr = err;
       if (!isModelUnavailable(err)) throw err;
-      console.warn('[AI 오피스] 모델 ' + model + ' 을(를) 쓸 수 없어 다음 모델을 시도합니다:', err.message);
+      console.warn('[AI 오피스] 모델 ' + model + ' 을(를) 쓸 수 없어 다음 모델을 시도합니다: ' + err.message);
     }
   }
-  throw lastErr || new Error('Gemini 모델을 찾지 못했습니다.');
+  throw lastErr || new Error(auto.label + ' 모델을 찾지 못했습니다.');
 }
 
-async function replyAsGemini(item) {
-  const agent = geminiAgent();
-  if (!agent || !geminiClient) return false;
+/* ---- 시스템 프롬프트: 사용자 호칭 + 방 이름 + 담당 역할 ---- */
 
+function userNickname() {
+  return cleanNickname(store.settings.userNickname);
+}
+
+function roomDisplayName(roomId) {
+  const rec = roomRecord(roomId);
+  if (rec) return rec.name;
+  const b = builtinRoom(roomId);
+  if (b) return b.name;
+  return String(roomId || '방');
+}
+
+function assignmentFor(roomId, agentId) {
+  const rec = roomRecord(roomId);
+  if (!rec || !rec.assignments || typeof rec.assignments !== 'object') return null;
+  const item = rec.assignments[agentId];
+  return item && typeof item === 'object' ? item : null;
+}
+
+function systemPromptFor(auto, roomId, agent) {
+  const parts = [auto.module.SYSTEM_PROMPT];
+  const nick = userNickname();
+  if (nick && nick !== DEFAULT_NICKNAME) {
+    parts.push('사용자를 부를 때는 "' + nick + '"이라고 부른다.');
+  }
+  const asg = assignmentFor(roomId, agent.id);
+  const lines = ['[지금 방] "' + roomDisplayName(roomId) + '"'];
+  if (asg && asg.role) lines.push('네 담당: ' + asg.role);
+  if (asg && asg.note) lines.push('담당 메모: ' + asg.note);
+  parts.push(lines.join('\n'));
+  return parts.join('\n\n');
+}
+
+async function replyAsAuto(auto, item) {
+  const agent = autoStaffAgent(auto);
+  if (!agent || !auto.client) return false;
+
+  const room = isKnownRoom(item.room) ? item.room : 'chat';
   // 회의 차례는 부르는 사이에 바뀌었을 수 있어, 부르기 전에 한 번 더 확인합니다.
-  const isMeetingTurn = () => store.meeting.active && store.meeting.nextAgentId === agent.id;
+  const isMeetingTurn = () => {
+    const mt = meetingFor(room);
+    return !!mt.active && mt.nextAgentId === agent.id;
+  };
   if (item.mode === 'meeting' && !isMeetingTurn()) return false;
 
-  const room = item.room === 'chat' ? 'chat' : 'directive';
-  const recent = store.messages.filter((m) => m.room === room).slice(-GEMINI_CONTEXT);
-  const instruction = Gemini.INSTRUCTIONS[item.mode] || Gemini.INSTRUCTIONS[room] || Gemini.INSTRUCTIONS.directive;
-  const contents = Gemini.appendInstruction(Gemini.buildContents(recent, { limit: GEMINI_CONTEXT }), instruction);
+  const recent = store.messages.filter((m) => m.room === room).slice(-auto.contextLimit);
+  const instruction = auto.module.INSTRUCTIONS[item.mode] || auto.module.INSTRUCTIONS[room] || auto.module.INSTRUCTIONS.directive;
+  const systemPrompt = systemPromptFor(auto, room, agent);
+  const temperature = item.mode === 'meeting' ? 0.8 : 0.6;
+  const request = auto.format === 'gemini'
+    ? {
+      contents: auto.module.appendInstruction(auto.module.buildContents(recent, { limit: auto.contextLimit }), instruction),
+      systemPrompt,
+      temperature,
+      maxOutputTokens: auto.maxOutputTokens
+    }
+    : {
+      chatMessages: recent,
+      instruction,
+      systemPrompt,
+      temperature,
+      maxOutputTokens: auto.maxOutputTokens
+    };
 
-  const result = await generateWithModelFallback({
-    contents,
-    systemPrompt: Gemini.SYSTEM_PROMPT,
-    temperature: item.mode === 'meeting' ? 0.8 : 0.6,
-    maxOutputTokens: 1024
-  });
+  const result = await generateWithFallback(auto, request);
 
-  const text = String(result && result.text ? result.text : '').trim().slice(0, GEMINI_MAX_REPLY);
+  const text = String(result && result.text ? result.text : '').trim().slice(0, auto.maxReply);
   if (!text) {
-    console.warn('[AI 오피스] 제미나이 응답이 비어 있어 건너뜁니다.');
+    console.warn('[' + auto.label + '] 응답이 비어 있어 건너뜁니다.');
     return false;
   }
 
   // 답을 만드는 사이 회의가 끝났거나 차례가 넘어갔으면 늦은 답은 버립니다.
-  if (room === 'chat' && store.meeting.active && store.meeting.nextAgentId !== agent.id) return false;
   if (item.mode === 'meeting' && !isMeetingTurn()) return false;
+  const mtNow = meetingFor(room);
+  if (roomKind(room) !== 'directive' && mtNow.active && mtNow.nextAgentId !== agent.id) return false;
 
   agent.lastSeen = nowIso();
   const posted = addMessage({
@@ -487,45 +742,120 @@ async function replyAsGemini(item) {
   });
 
   if (room === 'directive') markDirectiveRead(agent.id);
-  if (room === 'chat' && isMeetingTurn()) advanceMeetingTurn();
+  let nextAutoId = null;
+  if (isMeetingTurn()) {
+    const turn = advanceMeetingTurn(room);
+    if (!turn.meetingEnded && turn.nextAgentId && autoAgentById(turn.nextAgentId)) nextAutoId = turn.nextAgentId;
+  }
   saveStore(store);
 
-  console.log('[AI 오피스] 제미나이 발언 #' + posted.id + ' (' + room + '/' + item.mode + ')');
+  console.log('[AI 오피스] ' + auto.label + ' 발언 #' + posted.id + ' (' + room + '/' + item.mode + ')');
+
+  // 다음 차례도 서버가 운영하는 직원이면 이어서 발언합니다. (회의 최대 턴 안에서만)
+  if (nextAutoId) {
+    enqueueAutoReply(nextAutoId, { room, mode: 'meeting', triggerId: posted.id, text: '' });
+  }
   return true;
 }
 
-// 사용자가 보낸 메시지에서 제미나이를 부른 경우
-function triggerGeminiFromUser(room, created, text) {
-  if (!geminiEnabledHere() || !Array.isArray(created) || !created.length) return;
+// 사용자가 보낸 메시지에서 서버 직원을 부른 경우
+function triggerAutoFromUser(room, created, text) {
+  if (!Array.isArray(created) || !created.length) return;
   const trigger = created[0];
+  for (const auto of autoAgents) {
+    if (!autoEnabledHere(auto)) continue;
 
-  if (room === 'directive') {
-    // target 이 제미나이거나, @제미나이/@gemini/@all 로 지시한 경우 (@all 은 제미나이 몫이 따로 생깁니다)
-    if (!created.some((m) => m.target === Gemini.AGENT_ID)) return;
-    enqueueGeminiReply({ room: 'directive', mode: 'directive', triggerId: trigger.id, text });
-    return;
-  }
-
-  // 회의방: 진행 중인 회의에서는 발언 순서가 우선입니다.
-  if (store.meeting.active) {
-    if (store.meeting.nextAgentId === Gemini.AGENT_ID) {
-      enqueueGeminiReply({ room: 'chat', mode: 'meeting', triggerId: trigger.id, text });
+    if (roomKind(room) === 'directive') {
+      // target 이 그 직원이거나, @이름/@id/@all 로 지시한 경우 (@all 은 직원마다 몫이 따로 생깁니다)
+      if (!created.some((m) => m.target === auto.id)) continue;
+      enqueueAutoReply(auto, { room, mode: 'directive', triggerId: trigger.id, text });
+      continue;
     }
-    return;
+
+    // 회의·작업방: 진행 중인 회의에서는 발언 순서가 우선입니다.
+    const mt = meetingFor(room);
+    if (mt.active) {
+      if (mt.nextAgentId === auto.id) {
+        enqueueAutoReply(auto, { room, mode: 'meeting', triggerId: trigger.id, text });
+      }
+      continue;
+    }
+    if (!mentionsAuto(text, auto)) continue;
+    enqueueAutoReply(auto, { room, mode: 'chat', triggerId: trigger.id, text });
   }
-  if (!mentionsGemini(text)) return;
-  enqueueGeminiReply({ room: 'chat', mode: 'chat', triggerId: trigger.id, text });
 }
 
-// 다른 에이전트의 발언에는 회의 차례일 때만 반응합니다. (에이전트끼리 무한 핑퐁 방지)
-function triggerGeminiFromAgent(room, senderId, messageId) {
-  if (!geminiEnabledHere() || room !== 'chat') return;
-  if (senderId === Gemini.AGENT_ID) return;
-  if (!store.meeting.active || store.meeting.nextAgentId !== Gemini.AGENT_ID) return;
-  enqueueGeminiReply({ room: 'chat', mode: 'meeting', triggerId: messageId, text: '' });
+// 다른 에이전트의 발언에는 회의 차례일 때만 반응합니다. (무한 핑퐁 방지)
+function triggerAutoFromAgent(room, senderId, messageId) {
+  if (roomKind(room) === 'directive') return;
+  for (const auto of autoAgents) {
+    if (!autoEnabledHere(auto)) continue;
+    if (senderId === auto.id) continue;
+    const mt = meetingFor(room);
+    if (!mt.active || mt.nextAgentId !== auto.id) continue;
+    enqueueAutoReply(auto, { room, mode: 'meeting', triggerId: messageId, text: '' });
+  }
 }
 
-if (GEMINI_ENABLED) ensureGeminiAgent();
+/* ---- 직원 등록 ---- */
+
+registerAutoAgent({
+  id: 'gemini',
+  label: '제미나이',
+  module: Gemini,
+  format: 'gemini',
+  enabled: GEMINI_ENABLED,
+  model: GEMINI_MODEL,
+  fallbacks: GEMINI_FALLBACK_MODELS,
+  contextLimit: GEMINI_CONTEXT,
+  maxReply: GEMINI_MAX_REPLY,
+  maxOutputTokens: 1024,
+  client: GEMINI_ENABLED
+    ? Gemini.createClient({ apiKey: GEMINI_API_KEY, model: GEMINI_MODEL, baseUrl: GEMINI_API_URL, timeoutMs: GEMINI_TIMEOUT_MS })
+    : null
+});
+
+registerAutoAgent({
+  id: 'exaone',
+  label: '엑사원',
+  module: Exaone,
+  format: 'openai',
+  enabled: EXAONE_ENABLED,
+  model: EXAONE_MODEL,
+  fallbacks: EXAONE_FALLBACK_MODELS,
+  contextLimit: EXAONE_CONTEXT,
+  maxReply: EXAONE_MAX_REPLY,
+  maxOutputTokens: Exaone.DEFAULT_MAX_TOKENS,
+  client: EXAONE_ENABLED
+    ? Exaone.createClient({ apiKey: EXAONE_API_KEY, model: EXAONE_MODEL, baseUrl: EXAONE_API_URL, timeoutMs: EXAONE_TIMEOUT_MS })
+    : null
+});
+
+registerAutoAgent({
+  id: 'nvidia',
+  label: '엔비디아',
+  module: Nvidia,
+  format: 'openai',
+  enabled: NVIDIA_ENABLED,
+  model: NVIDIA_MODEL,
+  fallbacks: NVIDIA_FALLBACK_MODELS,
+  contextLimit: NVIDIA_CONTEXT,
+  maxReply: NVIDIA_MAX_REPLY,
+  maxOutputTokens: 1024,
+  client: NVIDIA_ENABLED
+    ? Nvidia.createClient({ apiKey: NVIDIA_API_KEY, model: NVIDIA_MODEL, baseUrl: NVIDIA_API_URL, timeoutMs: NVIDIA_TIMEOUT_MS })
+    : null
+});
+
+// 기존 이름 유지 (다른 코드·테스트가 이 이름을 씁니다)
+function geminiAgent() { return autoStaffAgent('gemini'); }
+function geminiEnabledHere() { return autoEnabledHere('gemini'); }
+function exaoneEnabledHere() { return autoEnabledHere('exaone'); }
+function nvidiaEnabledHere() { return autoEnabledHere('nvidia'); }
+function ensureGeminiAgent() { return ensureAutoAgent('gemini'); }
+
+ensureAllAutoAgents();
+
 
 /* ------------------------------ 공통 도우미 ------------------------------ */
 
@@ -672,7 +1002,11 @@ function agentView(agent, atMs) {
     lastSeenTime: timeLabel(agent.lastSeen),
     lastSeenAgoSec: agoSec(agent.lastSeen),
     online,
-    status: online ? '연결됨' : (agent.lastSeen ? '오프라인' : '대기 중')
+    hidden: isAgentHidden(agent.id),
+    isAuto: !!autoAgentById(agent.id),
+    status: isAgentHidden(agent.id)
+      ? '숨김'
+      : (online ? '연결됨' : (agent.lastSeen ? '오프라인' : '대기 중'))
   };
 }
 
@@ -702,6 +1036,50 @@ function messageView(m) {
   };
 }
 
+/* ------------------------------ 방·회의 도우미 ------------------------------ */
+
+function builtinRoom(id) {
+  const key = String(id || '');
+  return BUILTIN_ROOMS.find((r) => r.id === key) || null;
+}
+
+function roomRecord(id) {
+  const key = String(id || '');
+  return (Array.isArray(store.roomList) ? store.roomList : []).find((r) => r.id === key) || null;
+}
+
+function isKnownRoom(id) {
+  return !!builtinRoom(id) || !!roomRecord(id);
+}
+
+// directive 는 1:1 지시실, chat 과 주제별 작업방은 여러 사람이 이야기하는 방입니다.
+function roomKind(id) {
+  const b = builtinRoom(id);
+  if (b) return b.type;
+  return roomRecord(id) ? 'topic' : null;
+}
+
+function hiddenAgentIds() {
+  const list = store.settings && Array.isArray(store.settings.hiddenAgents) ? store.settings.hiddenAgents : [];
+  return list.map((x) => String(x));
+}
+
+function isAgentHidden(id) {
+  return hiddenAgentIds().indexOf(String(id)) >= 0;
+}
+
+function setAgentHidden(id, hidden) {
+  const key = String(id);
+  const list = hiddenAgentIds().filter((x) => x !== key);
+  if (hidden) list.push(key);
+  store.settings.hiddenAgents = list;
+}
+
+// 화면·멘션·회의 기본 순서에 쓰는 '지금 참여 중인' 직원
+function visibleAgents() {
+  return store.agents.filter((a) => !isAgentHidden(a.id));
+}
+
 function meetingEndsAt(meeting) {
   if (!meeting.startedAt) return null;
   const t = Date.parse(meeting.startedAt);
@@ -709,10 +1087,34 @@ function meetingEndsAt(meeting) {
   return new Date(t + meeting.durationMinutes * 60000).toISOString();
 }
 
-function meetingView() {
-  const mt = store.meeting;
+// 방마다 독립된 회의 상태를 꺼냅니다. (없으면 만들어 둡니다)
+function meetingFor(roomId) {
+  const id = String(roomId || 'chat');
+  if (!store.meetings || typeof store.meetings !== 'object') store.meetings = {};
+  let mt = store.meetings[id];
+  if (!mt || typeof mt !== 'object') {
+    mt = Object.assign(emptyMeeting(), { order: store.agents.map((a) => a.id) });
+    store.meetings[id] = mt;
+  }
+  mt.maxTurns = clampInt(mt.maxTurns, 1, 30, 4);
+  mt.turnCount = clampInt(mt.turnCount, 0, 9999, 0);
+  mt.durationMinutes = clampInt(mt.durationMinutes, 1, 240, DEFAULT_DURATION_MIN);
+  if (!Array.isArray(mt.order) || mt.order.length === 0) mt.order = store.agents.map((a) => a.id);
+  mt.order = mt.order.filter((aid) => store.agents.some((a) => a.id === aid));
+  if (mt.order.length === 0) mt.order = store.agents.map((a) => a.id);
+  if (mt.active && !mt.nextAgentId) mt.nextAgentId = mt.order[mt.turnCount % mt.order.length] || null;
+  if (!mt.active) mt.nextAgentId = null;
+  // 기존 외부 봇·스크립트 호환: 최상위 store.meeting 은 chat 방 회의를 가리킵니다.
+  if (id === 'chat') store.meeting = mt;
+  return mt;
+}
+
+function meetingViewFor(roomId) {
+  const id = String(roomId || 'chat');
+  const mt = meetingFor(id);
   const next = mt.active ? store.agents.find((a) => a.id === mt.nextAgentId) : null;
   return {
+    room: id,
     active: !!mt.active,
     maxTurns: mt.maxTurns,
     turnCount: mt.turnCount,
@@ -727,6 +1129,11 @@ function meetingView() {
     durationMinutes: mt.durationMinutes,
     elapsedSec: mt.startedAt ? Math.max(0, Math.round((nowMs() - Date.parse(mt.startedAt)) / 1000)) : 0
   };
+}
+
+// 기존 이름 유지: 인자 없이 부르면 chat 방 회의를 돌려줍니다.
+function meetingView() {
+  return meetingViewFor('chat');
 }
 
 function addMessage(fields) {
@@ -759,27 +1166,31 @@ function addMessage(fields) {
 /* ------------------------------ @멘션 도우미 ------------------------------ */
 
 // 지시 본문에 @all / @이름 이 있으면 전달 대상을 정합니다. (없으면 빈 배열)
+// 숨긴 직원은 @all 에서도 빠집니다. (다시 켜면 그때부터 다시 불립니다)
 function mentionTargets(mentionInfo) {
   if (!mentionInfo) return [];
-  if (mentionInfo.all) return store.agents.map((a) => a.id);
-  return mentionInfo.ids.filter((id) => store.agents.some((a) => a.id === id));
+  const active = visibleAgents().map((a) => a.id);
+  if (mentionInfo.all) return active;
+  return mentionInfo.ids.filter((id) => active.indexOf(id) >= 0);
 }
 
 // 에이전트·화면이 읽을 멘션 규칙 안내입니다. (/api/state 와 /agent-guide 에 함께 살립니다)
 function mentionGuide() {
-  const first = store.agents[0];
+  const first = visibleAgents()[0] || store.agents[0];
   return {
     all: Mentions.ALL_TOKEN,
     allAliases: Mentions.ALL_KEYS.map((k) => '@' + k),
     syntax: '@이름 또는 @id · 모두 부를 때는 @all',
     example: first ? '@' + first.name + ' 이거 확인해 주세요' : '@피클AI 이거 확인해 주세요',
-    agents: store.agents.map((a) => ({ id: a.id, name: a.name, token: '@' + a.name, altToken: '@' + a.id })),
+    agents: store.agents.map((a) => ({
+      id: a.id, name: a.name, token: '@' + a.name, altToken: '@' + a.id, hidden: isAgentHidden(a.id)
+    })),
     rules: [
       '비서실 지시에서 @all 을 붙이면 같은 지시가 에이전트 모두에게 한 명씩 따로 전달됩니다. 각자 자기 몫에만 답장합니다.',
       '@이름 을 붙이면 그 에이전트에게만 전달됩니다. 여러 명을 부르면 각자에게 따로 전달됩니다.',
       '멘션이 없으면 지금처럼 target 으로 고른 에이전트에게 전달됩니다.',
       '받는 쪽은 지금처럼 GET /api/messages?room=directive&agent=<내 id>&unread=1 로 가져가면 됩니다. 메시지의 mentions 에 내 id 가 있으면 나를 부른 것입니다.',
-      '회의방(chat)에서는 발언 순서가 우선입니다. @이름 은 누구에게 하는 말인지 알려 주는 표시일 뿐, 차례를 건너뛰지 않습니다.'
+      '회의방(chat)과 주제별 작업방에서는 발언 순서가 우선입니다. @이름 은 누구에게 하는 말인지 알려 주는 표시일 뿐, 차례를 건너뛰지 않습니다.'
     ]
   };
 }
@@ -802,26 +1213,28 @@ function pendingDirectives(agentId) {
   return store.messages.filter((m) => m.room === 'directive' && !m.isAgent && !m.system && !m.read && m.target === agentId);
 }
 
-function finishMeeting(reason) {
-  const mt = store.meeting;
+function finishMeeting(roomId, reason) {
+  const id = String(roomId || 'chat');
+  const mt = meetingFor(id);
   if (!mt.active) return false;
   mt.active = false;
   mt.endedAt = nowIso();
   mt.nextAgentId = null;
   addMessage({
-    room: 'chat', sender: 'system', senderName: '시스템',
+    room: id, sender: 'system', senderName: '시스템',
     text: reason, isAgent: false, system: true, target: null
   });
   return true;
 }
 
-// 에이전트가 회의방에 한 번 발언한 뒤의 순서 처리 (사람이 보낸 /api/messages 와 제미나이가 같이 씁니다)
-function advanceMeetingTurn() {
-  const mt = store.meeting;
+// 에이전트가 방에 한 번 발언한 뒤의 순서 처리 (사람이 보낸 /api/messages 와 AI 직원이 같이 씁니다)
+function advanceMeetingTurn(roomId) {
+  const id = String(roomId || 'chat');
+  const mt = meetingFor(id);
   if (!mt.active) return { meetingEnded: false, nextAgentId: null };
   mt.turnCount += 1;
   if (mt.turnCount >= mt.maxTurns) {
-    finishMeeting('최대 ' + mt.maxTurns + '턴을 마쳐 회의가 자동 종료되었습니다.');
+    finishMeeting(id, '최대 ' + mt.maxTurns + '턴을 마쳐 회의가 자동 종료되었습니다.');
     return { meetingEnded: true, nextAgentId: null };
   }
   mt.nextAgentId = mt.order[mt.turnCount % mt.order.length];
@@ -830,62 +1243,214 @@ function advanceMeetingTurn() {
 
 function normalize() {
   let changed = false;
-  const mt = store.meeting;
-  if (mt.active) {
-    const ends = meetingEndsAt(mt);
-    if (ends && Date.parse(ends) <= nowMs()) {
-      finishMeeting('회의 시간(' + mt.durationMinutes + '분)이 되어 회의가 자동 종료되었습니다.');
+  for (const roomId of allRoomIds()) {
+    const mt = meetingFor(roomId);
+    if (mt.active) {
+      const ends = meetingEndsAt(mt);
+      if (ends && Date.parse(ends) <= nowMs()) {
+        finishMeeting(roomId, '회의 시간(' + mt.durationMinutes + '분)이 되어 회의가 자동 종료되었습니다.');
+        changed = true;
+      }
+    }
+    // 삭제된 에이전트가 회의 순서에 남아 있으면 정리
+    const before = mt.order.length;
+    mt.order = mt.order.filter((id) => store.agents.some((a) => a.id === id));
+    if (mt.order.length !== before) {
+      if (mt.active && mt.nextAgentId && mt.order.indexOf(mt.nextAgentId) < 0) {
+        mt.nextAgentId = mt.order[mt.turnCount % Math.max(1, mt.order.length)] || null;
+      }
       changed = true;
     }
-  }
-  // 삭제된 에이전트가 회의 순서에 남아 있으면 정리
-  const before = mt.order.length;
-  mt.order = mt.order.filter((id) => store.agents.some((a) => a.id === id));
-  if (mt.order.length !== before) {
-    if (mt.active && mt.nextAgentId && !mt.order.includes(mt.nextAgentId)) {
-      mt.nextAgentId = mt.order[mt.turnCount % Math.max(1, mt.order.length)] || null;
-    }
-    changed = true;
   }
   if (changed) saveStore(store);
 }
 
 function roomSummary(room) {
   const list = store.messages.filter((m) => m.room === room);
-  return { count: list.length, lastId: list.length ? list[list.length - 1].id : 0 };
+  const last = list.length ? list[list.length - 1] : null;
+  return {
+    count: list.length,
+    lastId: last ? last.id : 0,
+    lastAt: last ? last.createdAt : null,
+    lastTime: last ? timeLabel(last.createdAt) : null
+  };
+}
+
+/* ------------------------------ 업무 분담판 ------------------------------ */
+
+// 방 하나의 진행 상태와 직원별 담당·현재 상태를 한눈에 보이게 만듭니다.
+function boardView(roomId) {
+  const id = String(roomId);
+  const mt = meetingFor(id);
+  const at = nowMs();
+  const directiveRoom = roomKind(id) === 'directive';
+  const members = [];
+  let waiting = 0;
+  let busy = 0;
+
+  for (const agent of store.agents) {
+    const hidden = isAgentHidden(agent.id);
+    const asg = assignmentFor(id, agent.id) || {};
+    const auto = autoAgentById(agent.id);
+    const running = !!(auto && (auto.state.busy || auto.state.queue.some((item) => item.room === id)));
+    let status = 'idle';
+    let statusLabel = '대기';
+    let pending = 0;
+
+    if (hidden) {
+      status = 'hidden';
+      statusLabel = '숨김';
+    } else if (mt.active && mt.nextAgentId === agent.id) {
+      status = 'turn';
+      statusLabel = '차례';
+    } else if (running) {
+      status = 'working';
+      statusLabel = '답변 중';
+      busy += 1;
+    } else if (directiveRoom) {
+      pending = pendingDirectives(agent.id).length;
+      if (pending) {
+        status = 'waiting';
+        statusLabel = '지시 ' + pending + '건';
+        waiting += pending;
+      }
+    }
+    if (status === 'idle' && isOnline(agent, at)) statusLabel = '준비됨';
+
+    members.push({
+      id: agent.id,
+      name: agent.name,
+      emoji: agent.emoji || '🤖',
+      color: agent.color,
+      role: asg.role || agent.subtitle || agent.role,
+      assignedRole: asg.role || '',
+      note: asg.note || '',
+      status,
+      statusLabel,
+      online: isOnline(agent, at),
+      hidden,
+      pending,
+      isAuto: !!auto && auto.enabled
+    });
+  }
+
+  let phase = 'idle';
+  let phaseLabel = '대기';
+  let summary = '';
+  if (mt.active) {
+    phase = 'meeting';
+    phaseLabel = '회의 중';
+    summary = '회의 중 · 다음 ' + (mt.nextAgentId ? agentName(mt.nextAgentId) : '대기')
+      + ' (' + mt.turnCount + '/' + mt.maxTurns + '턴)';
+  } else if (busy) {
+    phase = 'working';
+    phaseLabel = '협업 중';
+    summary = '협업 중 · 답변 준비 ' + busy + '명';
+  } else if (waiting) {
+    phase = 'working';
+    phaseLabel = '협업 중';
+    summary = '협업 중 · 확인할 지시 ' + waiting + '건';
+  } else {
+    const ready = members.filter((m) => !m.hidden).length;
+    summary = '대기 · ' + ready + '명 준비됨';
+  }
+
+  return {
+    room: id,
+    phase,
+    phaseLabel,
+    summary,
+    active: !!(busy || waiting || mt.active),
+    nextAgentId: mt.active ? mt.nextAgentId : null,
+    nextAgentName: mt.active ? agentName(mt.nextAgentId) : null,
+    turnCount: mt.turnCount,
+    maxTurns: mt.maxTurns,
+    members: members.filter((m) => !m.hidden)
+  };
+}
+
+function assignmentList(roomId) {
+  const rec = roomRecord(roomId);
+  return store.agents.map((a) => {
+    const item = rec && rec.assignments ? rec.assignments[a.id] : null;
+    return {
+      id: a.id,
+      name: a.name,
+      emoji: a.emoji || '🤖',
+      role: (item && item.role) || '',
+      note: (item && item.note) || '',
+      hidden: isAgentHidden(a.id)
+    };
+  });
+}
+
+function roomView(rec, at) {
+  const stats = roomSummary(rec.id);
+  return {
+    id: rec.id,
+    name: rec.name,
+    emoji: rec.emoji,
+    type: rec.type || (rec.builtin ? 'topic' : 'topic'),
+    builtin: !!rec.builtin,
+    deletable: !rec.builtin,
+    createdAt: rec.createdAt || null,
+    count: stats.count,
+    lastId: stats.lastId,
+    lastAt: stats.lastAt,
+    lastTime: stats.lastTime,
+    href: '?room=' + encodeURIComponent(rec.id),
+    meeting: meetingViewFor(rec.id),
+    board: boardView(rec.id),
+    assignments: assignmentList(rec.id)
+  };
+}
+
+function autoStatus(autoOrId) {
+  const auto = typeof autoOrId === 'string' ? autoAgentById(autoOrId) : autoOrId;
+  if (!auto) {
+    return { enabled: false, model: null, configuredModel: null, agentId: null, keyConfigured: false, hidden: false };
+  }
+  return {
+    enabled: autoEnabledHere(auto),
+    model: auto.activeModel,
+    configuredModel: auto.configuredModel,
+    agentId: auto.id,
+    keyConfigured: auto.enabled,
+    hidden: isAgentHidden(auto.id)
+  };
 }
 
 function publicState() {
   normalize();
   const at = nowMs();
+  const roomList = (Array.isArray(store.roomList) ? store.roomList : []).map((r) => roomView(r, at));
+  const roomsMap = {};
+  const messagesByRoom = {};
+  const meetingsByRoom = {};
+  const counts = {};
+  for (const r of store.roomList) {
+    const stats = roomSummary(r.id);
+    roomsMap[r.id] = stats;
+    messagesByRoom[r.id] = stats;
+    meetingsByRoom[r.id] = meetingViewFor(r.id);
+    counts[r.id] = stats.count;
+  }
   return {
     ok: true,
     now: nowIso(),
-    office: {
-      title: store.settings.title || 'AI 오피스',
-      pollSeconds: store.settings.pollSeconds,
-      timeZone: OFFICE_TZ,
-      demo: DEMO,
-      keyRequired: !!OFFICE_KEY,
-      gemini: {
-        enabled: geminiEnabledHere(),
-        model: geminiActiveModel,
-        configuredModel: GEMINI_MODEL,
-        agentId: Gemini.AGENT_ID,
-        keyConfigured: GEMINI_ENABLED
-      }
-    },
+    office: officeView(),
     agents: store.agents.map((a) => agentView(a, at)),
-    meeting: meetingView(),
+    // 예전 이름: chat 방 회의 (기존 외부 봇·check.sh 호환)
+    meeting: meetingsByRoom.chat,
+    meetings: meetingsByRoom,
+    meetingsByRoom,
+    messagesByRoom,
     mentions: mentionGuide(),
-    counts: {
-      directive: store.messages.filter((m) => m.room === 'directive').length,
-      chat: store.messages.filter((m) => m.room === 'chat').length
-    },
-    rooms: {
-      directive: roomSummary('directive'),
-      chat: roomSummary('chat')
-    }
+    counts,
+    // 예전 이름: 방별 { count, lastId } 오브젝트 맵 (rooms.directive.lastId)
+    rooms: roomsMap,
+    roomList,
+    maxRooms: MAX_ROOMS
   };
 }
 
@@ -1059,8 +1624,8 @@ async function handle(req, res) {
 
   if (pathname === '/api/messages' && method === 'DELETE') {
     const room = String(url.searchParams.get('room') || '');
-    if (!['directive', 'chat'].includes(room)) {
-      return fail(res, 400, 'UNKNOWN_ROOM', 'room 은 directive 또는 chat 이어야 합니다.');
+    if (!isKnownRoom(room)) {
+      return fail(res, 400, 'UNKNOWN_ROOM', 'room 은 directive, chat 또는 만든 작업방 id 이어야 합니다.');
     }
     const before = store.messages.length;
     store.messages = store.messages.filter((m) => m.room !== room);
@@ -1091,6 +1656,66 @@ async function handle(req, res) {
 
   if (pathname === '/api/meeting' && method === 'POST') {
     return postMeeting(req, res);
+  }
+
+  /* ---- 주제별 작업방 (멀티 룸) ---- */
+
+  if (pathname === '/api/rooms' && method === 'GET') {
+    normalize();
+    const at = nowMs();
+    return sendJson(res, 200, {
+      ok: true,
+      rooms: (store.roomList || []).map((r) => roomView(r, at)),
+      maxRooms: MAX_ROOMS
+    });
+  }
+
+  if (pathname === '/api/rooms' && method === 'POST') {
+    return postRoom(req, res);
+  }
+
+  const roomMatch = /^\/api\/rooms\/([^/]+)(\/assignments)?$/.exec(pathname);
+  if (roomMatch) {
+    const roomId = roomMatch[1];
+    const isAssignments = !!roomMatch[2];
+    if (isAssignments) {
+      if (method !== 'PATCH' && method !== 'PUT') return fail(res, 405, 'METHOD_NOT_ALLOWED', 'PATCH 만 사용할 수 있습니다.');
+      return patchAssignments(req, res, roomId);
+    }
+    if (method === 'GET') {
+      const rec = roomRecord(roomId);
+      if (!rec) return fail(res, 404, 'UNKNOWN_ROOM', '해당 id의 방이 없습니다.');
+      return sendJson(res, 200, { ok: true, room: roomView(rec, nowMs()) });
+    }
+    if (method === 'PATCH' || method === 'PUT') {
+      return patchRoom(req, res, roomId);
+    }
+    if (method === 'DELETE') {
+      return deleteRoom(res, roomId);
+    }
+    return fail(res, 405, 'METHOD_NOT_ALLOWED', 'GET, PATCH, DELETE 만 사용할 수 있습니다.');
+  }
+
+  /* ---- 설정 (사용자 호칭 등) ---- */
+
+  if (pathname === '/api/settings') {
+    if (method === 'GET' || method === 'HEAD') {
+      return sendJson(res, 200, { ok: true, settings: officeSettings(), office: officeView() });
+    }
+    if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
+      return putSettings(req, res);
+    }
+    return fail(res, 405, 'METHOD_NOT_ALLOWED', 'GET, PUT 만 사용할 수 있습니다.');
+  }
+
+  /* ---- 대화 백업 / 복구 ---- */
+
+  if (pathname === '/api/backup' && (method === 'GET' || method === 'HEAD')) {
+    return getBackup(req, res);
+  }
+
+  if ((pathname === '/api/backup/restore' || pathname === '/api/restore') && method === 'POST') {
+    return postRestore(req, res);
   }
 
   if (pathname === '/agent-guide') {
@@ -1125,8 +1750,10 @@ async function handle(req, res) {
 function getMessages(req, res, url) {
   normalize();
   const room = String(url.searchParams.get('room') || 'directive');
-  if (!['directive', 'chat'].includes(room)) {
-    return fail(res, 400, 'UNKNOWN_ROOM', 'room 은 directive 또는 chat 이어야 합니다. 예: /api/messages?room=directive');
+  if (!isKnownRoom(room)) {
+    return fail(res, 400, 'UNKNOWN_ROOM', 'room 은 directive, chat 또는 만든 작업방 id 이어야 합니다. 예: /api/messages?room=directive', {
+      rooms: (store.roomList || []).map((r) => r.id)
+    });
   }
 
   const agentParam = url.searchParams.get('agent');
@@ -1200,7 +1827,7 @@ function getMessages(req, res, url) {
     roomLastId: roomLast,
     hasMore: roomLast > lastId,
     messages: filtered.map(messageView),
-    meeting: meetingView(),
+    meeting: meetingViewFor(room),
     now: nowIso()
   });
 }
@@ -1209,8 +1836,10 @@ async function postMessage(req, res) {
   normalize();
   const body = await readJsonBody(req);
   const room = String(body.room || 'directive');
-  if (!['directive', 'chat'].includes(room)) {
-    return fail(res, 400, 'UNKNOWN_ROOM', 'room 은 directive 또는 chat 이어야 합니다.');
+  if (!isKnownRoom(room)) {
+    return fail(res, 400, 'UNKNOWN_ROOM', 'room 은 directive, chat 또는 만든 작업방 id 이어야 합니다.', {
+      rooms: (store.roomList || []).map((r) => r.id)
+    });
   }
 
   const rawText = typeof body.text === 'string' ? body.text : '';
@@ -1242,29 +1871,29 @@ async function postMessage(req, res) {
     senderName = agent.name;
     agent.lastSeen = nowIso();
 
-    if (room === 'directive') {
+    if (roomKind(room) === 'directive') {
       target = 'user';
     } else {
       target = null;
-      const mt = store.meeting;
+      const mt = meetingFor(room);
       if (mt.active && mt.nextAgentId !== agent.id) {
         const expected = store.agents.find((a) => a.id === mt.nextAgentId);
         return fail(res, 409, 'OUT_OF_TURN',
           '지금은 ' + (expected ? expected.name : '다른 에이전트') + ' 차례입니다. 회의 순서를 확인하세요.', {
             expectedAgentId: mt.nextAgentId,
             expectedAgentName: expected ? expected.name : null,
-            meeting: meetingView()
+            meeting: meetingViewFor(room)
           });
       }
     }
   } else {
     senderId = 'user';
     senderName = '나';
-    if (room === 'directive') {
+    if (roomKind(room) === 'directive') {
       // @all 이나 @이름 이 있으면 그 에이전트들에게 전달합니다. (멘션이 없으면 기존처럼 target)
       targets = mentionTargets(mentionInfo);
       if (!targets.length) {
-        const agent = findAgent(body.target) || (store.agents.length === 1 ? store.agents[0] : null);
+        const agent = findAgent(body.target) || (visibleAgents().length === 1 ? visibleAgents()[0] : null);
         if (!agent) {
           return fail(res, 400, 'UNKNOWN_TARGET', '지시를 받을 에이전트(target)를 지정해 주세요.', {
             agents: store.agents.map((a) => ({ id: a.id, name: a.name }))
@@ -1302,19 +1931,20 @@ async function postMessage(req, res) {
 
   let meetingEnded = false;
   let nextAgentId = null;
-  if (room === 'chat' && isAgent && store.meeting.active) {
-    const turn = advanceMeetingTurn();
-    meetingEnded = turn.meetingEnded;
-    nextAgentId = turn.nextAgentId;
+  if (isAgent && roomKind(room) !== 'directive') {
+    const mt = meetingFor(room);
+    if (mt.active) {
+      const turn = advanceMeetingTurn(room);
+      meetingEnded = turn.meetingEnded;
+      nextAgentId = turn.nextAgentId;
+    }
   }
 
   saveStore(store);
 
-  // 제미나이 자동 응답 (사용자가 부른 경우 / 다른 에이전트 발언에 회의 차례인 경우)
-  if (GEMINI_ENABLED) {
-    if (!isAgent) triggerGeminiFromUser(room, created, text);
-    else if (room === 'chat') triggerGeminiFromAgent(room, senderId, msg.id);
-  }
+  // 서버가 운영하는 AI 직원의 자동 응답 (사용자가 부른 경우 / 다른 에이전트 발언에 회의 차례인 경우)
+  if (!isAgent) triggerAutoFromUser(room, created, text);
+  else if (roomKind(room) !== 'directive') triggerAutoFromAgent(room, senderId, msg.id);
 
   const agent = store.agents.find((a) => a.id === senderId);
   return sendJson(res, 200, {
@@ -1328,7 +1958,7 @@ async function postMessage(req, res) {
     mentionGroup: msg.mentionGroup || null,
     readMarked,
     meetingEnded,
-    meeting: meetingView(),
+    meeting: meetingViewFor(room),
     nextAgentId,
     nextAgentName: nextAgentId ? agentName(nextAgentId) : null,
     agent: agent ? agentView(agent, nowMs()) : null
@@ -1491,13 +2121,16 @@ async function postHeartbeat(req, res) {
   }
   agent.lastSeen = nowIso();
   saveStore(store);
+  const meetings = {};
+  for (const roomId of allRoomIds()) meetings[roomId] = meetingViewFor(roomId);
   return sendJson(res, 200, {
     ok: true,
     agent: agentView(agent, nowMs()),
     now: nowIso(),
     serverTime: timeLabel(nowIso()),
     pendingDirectives: pendingDirectives(agent.id).length,
-    meeting: meetingView()
+    meeting: meetings.chat || meetingView(),
+    meetings
   });
 }
 
@@ -1524,6 +2157,10 @@ async function updateAgent(req, res) {
   if (body.color !== undefined && /^#[0-9a-fA-F]{6}$/.test(String(body.color))) agent.color = body.color;
   if (body.heartbeatSec !== undefined) {
     agent.heartbeatSec = clampInt(body.heartbeatSec, 5, 3600, agent.heartbeatSec);
+  }
+  // 숨기기/다시 보이기 (목록·멘션·@all 에서 빼고 싶을 때)
+  if (body.hidden !== undefined) {
+    setAgentHidden(agent.id, body.hidden === true || body.hidden === 'true' || body.hidden === 1);
   }
   saveStore(store);
   return sendJson(res, 200, { ok: true, agent: agentView(agent, nowMs()) });
@@ -1556,7 +2193,7 @@ async function addAgent(req, res) {
     lastSeen: null
   };
   store.agents.push(agent);
-  store.meeting.order.push(agent.id);
+  for (const roomId of allRoomIds()) meetingFor(roomId).order.push(agent.id);
   saveStore(store);
   return sendJson(res, 200, { ok: true, agent: agentView(agent, nowMs()) });
 }
@@ -1567,10 +2204,17 @@ function deleteAgent(req, res, url) {
   if (store.agents.length <= 1) return fail(res, 400, 'LAST_AGENT', '에이전트는 최소 1명이 필요합니다.');
 
   store.agents = store.agents.filter((a) => a.id !== agent.id);
-  store.meeting.order = store.meeting.order.filter((id) => id !== agent.id);
-  if (store.meeting.order.length === 0) store.meeting.order = store.agents.map((a) => a.id);
-  if (store.meeting.active && store.meeting.nextAgentId === agent.id) {
-    store.meeting.nextAgentId = store.meeting.order[store.meeting.turnCount % store.meeting.order.length];
+  store.settings.hiddenAgents = hiddenAgentIds().filter((id) => id !== agent.id);
+  for (const roomId of allRoomIds()) {
+    const mt = meetingFor(roomId);
+    mt.order = mt.order.filter((id) => id !== agent.id);
+    if (mt.order.length === 0) mt.order = store.agents.map((a) => a.id);
+    if (mt.active && mt.nextAgentId === agent.id) {
+      mt.nextAgentId = mt.order[mt.turnCount % mt.order.length] || null;
+    }
+    // 방마다 남은 담당 메모도 정리
+    const rec = roomRecord(roomId);
+    if (rec && rec.assignments && rec.assignments[agent.id]) delete rec.assignments[agent.id];
   }
   saveStore(store);
   return sendJson(res, 200, { ok: true, deleted: agent.id });
@@ -1580,20 +2224,27 @@ async function postMeeting(req, res) {
   normalize();
   const body = await readJsonBody(req);
   const action = String(body.action || 'start');
+  const room = String(body.room || 'chat');
+  if (!isKnownRoom(room)) {
+    return fail(res, 400, 'UNKNOWN_ROOM', '회의를 열 방(room)이 없습니다.', {
+      rooms: (store.roomList || []).map((r) => r.id)
+    });
+  }
+  const mt = meetingFor(room);
 
   if (action === 'start') {
-    if (store.meeting.active) {
-      return fail(res, 409, 'MEETING_ALREADY_ACTIVE', '이미 회의가 진행 중입니다.', { meeting: meetingView() });
+    if (mt.active) {
+      return fail(res, 409, 'MEETING_ALREADY_ACTIVE', '이미 회의가 진행 중입니다.', { meeting: meetingViewFor(room) });
     }
-    const maxTurns = clampInt(body.maxTurns, 1, 30, store.meeting.maxTurns || 4);
-    const durationMinutes = clampInt(body.durationMinutes, 1, 240, store.meeting.durationMinutes || DEFAULT_DURATION_MIN);
+    const maxTurns = clampInt(body.maxTurns, 1, 30, mt.maxTurns || 4);
+    const durationMinutes = clampInt(body.durationMinutes, 1, 240, mt.durationMinutes || DEFAULT_DURATION_MIN);
     let order = Array.isArray(body.order) ? body.order.map((x) => findAgent(x)).filter(Boolean).map((a) => a.id) : null;
-    order = order && order.length >= 2 ? order : store.agents.map((a) => a.id);
+    // order 를 비우면 지금 참여 중인(숨기지 않은) 직원 순서로 회의합니다.
+    order = order && order.length >= 2 ? order : visibleAgents().map((a) => a.id);
     order = Array.from(new Set(order));
     if (order.length < 2) {
       return fail(res, 400, 'NOT_ENOUGH_AGENTS', '회의에는 에이전트가 2명 이상 필요합니다.');
     }
-    const mt = store.meeting;
     mt.active = true;
     mt.maxTurns = maxTurns;
     mt.turnCount = 0;
@@ -1603,36 +2254,313 @@ async function postMeeting(req, res) {
     mt.endedAt = null;
     mt.durationMinutes = durationMinutes;
     addMessage({
-      room: 'chat', sender: 'system', senderName: '시스템',
+      room, sender: 'system', senderName: '시스템',
       text: '회의를 시작합니다. 최대 ' + maxTurns + '턴 · 순서 ' + order.map(agentName).join(' → ')
         + ' · ' + durationMinutes + '분 후 자동 종료',
       isAgent: false, system: true, target: null
     });
     saveStore(store);
-    return sendJson(res, 200, { ok: true, meeting: meetingView() });
+    return sendJson(res, 200, { ok: true, room, meeting: meetingViewFor(room) });
   }
 
   if (action === 'stop') {
-    if (!store.meeting.active) {
-      return sendJson(res, 200, { ok: true, meeting: meetingView() });
+    if (!mt.active) {
+      return sendJson(res, 200, { ok: true, room, meeting: meetingViewFor(room) });
     }
-    finishMeeting('사용자가 회의를 종료했습니다.');
+    finishMeeting(room, '사용자가 회의를 종료했습니다.');
     saveStore(store);
-    return sendJson(res, 200, { ok: true, meeting: meetingView() });
+    return sendJson(res, 200, { ok: true, room, meeting: meetingViewFor(room) });
   }
 
   if (action === 'reset') {
-    const mt = store.meeting;
     mt.active = false;
     mt.turnCount = 0;
     mt.nextAgentId = null;
     mt.startedAt = null;
     mt.endedAt = null;
     saveStore(store);
-    return sendJson(res, 200, { ok: true, meeting: meetingView() });
+    return sendJson(res, 200, { ok: true, room, meeting: meetingViewFor(room) });
   }
 
   return fail(res, 400, 'UNKNOWN_ACTION', 'action 은 start, stop, reset 중 하나여야 합니다.');
+}
+
+/* ------------------------------ 주제별 작업방 ------------------------------ */
+
+function newRoomId() {
+  let id = 'r_' + randomHex(4);
+  let guard = 0;
+  while (isKnownRoom(id) && guard < 50) {
+    id = 'r_' + randomHex(4);
+    guard += 1;
+  }
+  return id;
+}
+
+async function postRoom(req, res) {
+  normalize();
+  const body = await readJsonBody(req);
+  const topicCount = (store.roomList || []).filter((r) => !r.builtin).length;
+  if (topicCount >= MAX_ROOMS) {
+    return fail(res, 400, 'ROOM_LIMIT', '작업방은 최대 ' + MAX_ROOMS + '개까지 만들 수 있습니다.');
+  }
+  if (body.name !== undefined && !String(body.name).trim()) {
+    return fail(res, 400, 'INVALID_NAME', '방 이름을 입력해 주세요.');
+  }
+  const id = newRoomId();
+  const rec = {
+    id,
+    name: cleanRoomName(body.name, '새 작업방'),
+    emoji: cleanEmoji(body.emoji, '🗂'),
+    type: 'topic',
+    builtin: false,
+    createdAt: nowIso(),
+    assignments: {}
+  };
+  store.roomList.push(rec);
+  store.meetings[id] = normalizeMeeting({ order: visibleAgents().map((a) => a.id) }, store.agents);
+  saveStore(store);
+  console.log('[AI 오피스] 새 작업방: ' + rec.name + ' (' + id + ')');
+  return sendJson(res, 200, { ok: true, room: roomView(rec, nowMs()), maxRooms: MAX_ROOMS });
+}
+
+async function patchRoom(req, res, roomId) {
+  const rec = roomRecord(String(roomId));
+  if (!rec) return fail(res, 404, 'UNKNOWN_ROOM', '해당 id의 방이 없습니다.');
+  if (rec.builtin) return fail(res, 403, 'ROOM_LOCKED', '기본 방(비서실 지시·에이전트 채팅방)은 이름을 바꿀 수 없습니다.');
+  const body = await readJsonBody(req);
+  if (body.name !== undefined) {
+    const name = String(body.name).trim();
+    if (!name) return fail(res, 400, 'INVALID_NAME', '방 이름을 입력해 주세요.');
+    rec.name = cleanRoomName(name, rec.name);
+  }
+  if (body.emoji !== undefined) rec.emoji = cleanEmoji(body.emoji, rec.emoji);
+  saveStore(store);
+  return sendJson(res, 200, { ok: true, room: roomView(rec, nowMs()) });
+}
+
+function deleteRoom(res, roomId) {
+  const key = String(roomId);
+  const b = builtinRoom(key);
+  if (b) return fail(res, 400, 'ROOM_LOCKED', '기본 방(' + b.name + ')은 지울 수 없습니다.');
+  const rec = roomRecord(key);
+  if (!rec) return fail(res, 404, 'UNKNOWN_ROOM', '해당 id의 방이 없습니다.');
+  const before = store.messages.length;
+  store.messages = store.messages.filter((m) => m.room !== key);
+  delete store.meetings[key];
+  store.roomList = store.roomList.filter((r) => r.id !== key);
+  saveStore(store);
+  console.log('[AI 오피스] 작업방을 지웠습니다: ' + rec.name + ' (' + key + ')');
+  return sendJson(res, 200, {
+    ok: true,
+    deleted: key,
+    name: rec.name,
+    removedMessages: before - store.messages.length,
+    rooms: (store.roomList || []).map((r) => r.id)
+  });
+}
+
+async function patchAssignments(req, res, roomId) {
+  const rec = roomRecord(String(roomId));
+  if (!rec) return fail(res, 404, 'UNKNOWN_ROOM', '해당 id의 방이 없습니다.');
+  const body = await readJsonBody(req);
+  if (!rec.assignments || typeof rec.assignments !== 'object') rec.assignments = {};
+
+  const applyOne = (agentKey, role, note) => {
+    const agent = findAgent(agentKey);
+    if (!agent) return { ok: false };
+    const prev = rec.assignments[agent.id] || {};
+    const nextRole = role === undefined
+      ? String(prev.role || '')
+      : String(role).trim().slice(0, MAX_ASSIGN_ROLE);
+    const nextNote = note === undefined
+      ? String(prev.note || '')
+      : String(note).trim().slice(0, MAX_ASSIGN_NOTE);
+    if (!nextRole && !nextNote) delete rec.assignments[agent.id];
+    else rec.assignments[agent.id] = { role: nextRole, note: nextNote };
+    return { ok: true, id: agent.id };
+  };
+
+  let items = null;
+  if (Array.isArray(body.assignments)) items = body.assignments;
+  else if (body.assignments && typeof body.assignments === 'object') {
+    items = Object.keys(body.assignments).map((k) => Object.assign({ id: k }, body.assignments[k] || {}));
+  }
+
+  if (items) {
+    for (const item of items) {
+      if (!item) continue;
+      const result = applyOne(item.id || item.agentId || item.agent, item.role, item.note);
+      if (!result.ok) {
+        return fail(res, 400, 'UNKNOWN_AGENT', '없는 직원 id 입니다: ' + String(item.id || item.agentId || item.agent || ''), {
+          agents: store.agents.map((a) => ({ id: a.id, name: a.name }))
+        });
+      }
+    }
+  } else {
+    const result = applyOne(body.id || body.agentId || body.agent, body.role, body.note);
+    if (!result.ok) {
+      return fail(res, 400, 'UNKNOWN_AGENT', 'id 에 직원 id 를 넣어 주세요.', {
+        agents: store.agents.map((a) => ({ id: a.id, name: a.name }))
+      });
+    }
+  }
+
+  saveStore(store);
+  return sendJson(res, 200, {
+    ok: true,
+    room: roomView(rec, nowMs()),
+    assignments: assignmentList(rec.id)
+  });
+}
+
+/* --------------------------------- 설정 --------------------------------- */
+
+function officeSettings() {
+  return {
+    title: store.settings.title || 'AI 오피스',
+    pollSeconds: store.settings.pollSeconds,
+    userNickname: userNickname(),
+    hiddenAgents: hiddenAgentIds()
+  };
+}
+
+function officeView() {
+  return {
+    title: store.settings.title || 'AI 오피스',
+    pollSeconds: store.settings.pollSeconds,
+    timeZone: OFFICE_TZ,
+    demo: DEMO,
+    keyRequired: !!OFFICE_KEY,
+    userNickname: userNickname(),
+    settings: officeSettings(),
+    gemini: autoStatus('gemini'),
+    exaone: autoStatus('exaone'),
+    nvidia: autoStatus('nvidia'),
+    autoAgents: autoAgents.map((auto) => ({
+      id: auto.id,
+      name: auto.label,
+      enabled: autoEnabledHere(auto),
+      model: auto.activeModel,
+      keyConfigured: auto.enabled,
+      hidden: isAgentHidden(auto.id)
+    }))
+  };
+}
+
+async function putSettings(req, res) {
+  const body = await readJsonBody(req);
+  if (body.userNickname !== undefined) {
+    const raw = String(body.userNickname).trim();
+    if (Array.from(raw).length > MAX_NICKNAME) {
+      return fail(res, 400, 'INVALID_NICKNAME', '호칭은 ' + MAX_NICKNAME + '자까지 입력할 수 있습니다.');
+    }
+    store.settings.userNickname = cleanNickname(raw);
+  }
+  if (body.title !== undefined) {
+    const title = String(body.title).trim().slice(0, 40);
+    if (title) store.settings.title = title;
+  }
+  if (body.pollSeconds !== undefined) {
+    store.settings.pollSeconds = clampInt(body.pollSeconds, 5, 600, store.settings.pollSeconds);
+  }
+  if (Array.isArray(body.hiddenAgents)) {
+    store.settings.hiddenAgents = body.hiddenAgents
+      .map((id) => String(id))
+      .filter((id) => store.agents.some((a) => a.id === id));
+  }
+  saveStore(store);
+  return sendJson(res, 200, { ok: true, settings: officeSettings(), office: officeView() });
+}
+
+/* ------------------------------ 백업 / 복구 ------------------------------ */
+
+function backupFileName() {
+  let stamp;
+  try {
+    stamp = new Intl.DateTimeFormat('en-CA', {
+      timeZone: OFFICE_TZ, year: 'numeric', month: '2-digit', day: '2-digit'
+    }).format(new Date()).replace(/-/g, '');
+  } catch (_) {
+    stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  }
+  return 'ai-office-backup-' + stamp + '.json';
+}
+
+function backupPayload() {
+  normalize();
+  return {
+    ok: true,
+    app: 'ai-office',
+    kind: 'ai-office-backup',
+    version: 2,
+    exportedAt: nowIso(),
+    office: officeSettings(),
+    store: {
+      version: store.version,
+      createdAt: store.createdAt,
+      settings: store.settings,
+      agents: store.agents,
+      roomList: store.roomList,
+      meetings: store.meetings,
+      messages: store.messages,
+      seq: store.seq
+    }
+  };
+}
+
+function getBackup(req, res) {
+  const payload = backupPayload();
+  const body = JSON.stringify(payload, null, 2);
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    'Content-Disposition': contentDisposition('attachment', backupFileName())
+  });
+  if (req.method === 'HEAD') return res.end();
+  res.end(body);
+}
+
+async function postRestore(req, res) {
+  const body = await readJsonBody(req, MAX_BACKUP_BODY);
+  const raw = body.store || body.data || body.backup || body;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return fail(res, 400, 'INVALID_BACKUP', '백업 파일(JSON)을 보내 주세요.');
+  }
+  if (!Array.isArray(raw.messages) || !Array.isArray(raw.agents)) {
+    return fail(res, 400, 'INVALID_BACKUP', '백업 파일에 messages 와 agents 가 있어야 합니다.');
+  }
+  const candidate = {
+    version: 2,
+    createdAt: raw.createdAt || nowIso(),
+    settings: raw.settings || body.office || {},
+    agents: raw.agents,
+    messages: raw.messages,
+    roomList: raw.roomList || raw.rooms,
+    meetings: raw.meetings,
+    meeting: raw.meeting,
+    seq: raw.seq
+  };
+  let next;
+  try {
+    next = migrate(JSON.parse(JSON.stringify(candidate)));
+  } catch (err) {
+    return fail(res, 400, 'INVALID_BACKUP', '백업 파일을 읽지 못했습니다: ' + (err && err.message ? err.message : err));
+  }
+  store = next;
+  ensureAllAutoAgents();
+  normalize();
+  saveStore(store);
+  console.log('[AI 오피스] 백업을 복구했습니다. 메시지 ' + store.messages.length + '건 · 방 ' + store.roomList.length + '개');
+  return sendJson(res, 200, {
+    ok: true,
+    restored: true,
+    messages: store.messages.length,
+    rooms: store.roomList.length,
+    agents: store.agents.length,
+    state: publicState()
+  });
 }
 
 /* ------------------------------ 정적 파일 ------------------------------ */
@@ -1681,7 +2609,7 @@ function guideJson(req, url) {
     localOnly: isLocalBase(base),
     timeZone: OFFICE_TZ,
     agents: guideIntroAgents(),
-    autoRunAgents: GEMINI_ENABLED ? [Gemini.AGENT_ID] : [],
+    autoRunAgents: autoAgents.filter((a) => autoEnabledHere(a)).map((a) => a.id),
     mentions: mentionGuide(),
     polling: { heartbeatSeconds: DEFAULT_HEARTBEAT, recommendMessagePollSeconds: 5 },
     limits: { maxTextLength: MAX_TEXT, maxAgents: MAX_AGENTS, maxUploadBytes: MAX_UPLOAD_BYTES, maxAttachments: MAX_ATTACHMENTS },
@@ -1692,7 +2620,16 @@ function guideJson(req, url) {
       { method: 'POST', path: '/api/upload', description: '사진·파일을 올립니다. 본문: { filename, mimeType, dataBase64 } (최대 ' + MAX_UPLOAD_LABEL + '). 돌아온 file.url 을 attachments 에 넣어 메시지로 보내면 상대가 읽습니다.' },
       { method: 'GET', path: '/uploads/<storedName>', description: '올린 파일을 받습니다. 이미지는 그대로, 그 밖의 파일은 다운로드로 내려갑니다.' },
       { method: 'POST', path: '/api/heartbeat', description: '에이전트 확인 시각을 갱신합니다. 본문: { agentId }' },
-      { method: 'POST', path: '/api/meeting', description: '회의를 시작/종료합니다. 본문: { action: "start"|"stop", maxTurns, order }' }
+      { method: 'POST', path: '/api/meeting', description: '회의를 시작/종료합니다. 본문: { action: "start"|"stop", room, maxTurns, order } — room 을 비우면 chat 방입니다.' },
+      { method: 'GET', path: '/api/rooms', description: '방 목록(기본 방 2개 + 주제별 작업방)을 조회합니다. 각 방의 메시지 수, 회의 상태, 업무 분담판이 함께 들어 있습니다.' },
+      { method: 'POST', path: '/api/rooms', description: '주제별 작업방을 만듭니다. 본문: { name, emoji }' },
+      { method: 'PATCH', path: '/api/rooms/:id', description: '작업방 이름/이모지를 바꿉니다. 본문: { name, emoji } (기본 방은 ROOM_LOCKED)' },
+      { method: 'DELETE', path: '/api/rooms/:id', description: '작업방과 그 방의 메시지를 지웁니다. (기본 방 directive·chat 은 지울 수 없습니다)' },
+      { method: 'PATCH', path: '/api/rooms/:id/assignments', description: '방의 업무 분담판 역할/메모를 수정합니다. 본문: { assignments: [{ id, role, note }] } 또는 { id, role, note }' },
+      { method: 'GET', path: '/api/backup', description: '전체 방·메시지·회의·분담판을 JSON 파일로 내려받습니다.' },
+      { method: 'POST', path: '/api/backup/restore', description: '백업 JSON 을 보내 그 상태로 복구합니다. 본문은 GET /api/backup 이 준 파일 그대로입니다.' },
+      { method: 'GET', path: '/api/settings', description: '오피스 설정(사용자 호칭·숨긴 직원 등)을 조회합니다.' },
+      { method: 'PUT', path: '/api/settings', description: '설정을 바꿉니다. 본문: { userNickname, title, pollSeconds, hiddenAgents }' }
     ],
     meeting: meetingView()
   };
@@ -1719,8 +2656,9 @@ function guideMarkdown(req, url) {
     '## 2. 참여할 에이전트',
     '',
     ...agentLines,
-    (GEMINI_ENABLED && store.agents.some((a) => a.id === Gemini.AGENT_ID)
-      ? '- 참고: 제미나이(`gemini`)는 이 서버가 직접 운영합니다. 따로 heartbeat 를 보내지 않아도 제 차례에 답합니다.'
+    (autoAgents.some((a) => autoEnabledHere(a))
+      ? '- 참고: ' + autoAgents.filter((a) => autoEnabledHere(a)).map((a) => a.label + '(`' + a.id + '`)').join(', ')
+        + ' 는 이 서버가 직접 운영합니다. 따로 heartbeat 를 보내지 않아도 제 차례에 답합니다.'
       : ''),
     '',
     '자기 id를 모르면 `GET /api/state` 의 agents 배열에서 이름으로 찾으세요. 아래 예시는 id 가 `muse` 인 경우입니다.',
@@ -2073,21 +3011,23 @@ function startDemo() {
       saveStore(store);
       return;
     }
-    // 2) 회의 발언
-    if (store.meeting.active && store.meeting.nextAgentId) {
-      const agent = findAgent(store.meeting.nextAgentId);
-      if (!agent) return;
+    // 2) 회의 발언 (모든 방에서 열린 회의를 돌봅니다)
+    for (const roomId of allRoomIds()) {
+      const mt = meetingFor(roomId);
+      if (!mt.active || !mt.nextAgentId) continue;
+      const agent = findAgent(mt.nextAgentId);
+      if (!agent) continue;
       agent.lastSeen = nowIso();
-      const mt = store.meeting;
       const line = '[' + agent.name + '] 의견 정리해 볼게요. 다음 분은 이어서 보완해 주세요. (' + (mt.turnCount + 1) + '/' + mt.maxTurns + '턴)';
-      addMessage({ room: 'chat', sender: agent.id, senderName: agent.name, target: null, text: line, isAgent: true });
+      addMessage({ room: roomId, sender: agent.id, senderName: agent.name, target: null, text: line, isAgent: true });
       mt.turnCount += 1;
       if (mt.turnCount >= mt.maxTurns) {
-        finishMeeting('최대 ' + mt.maxTurns + '턴을 마쳐 회의가 자동 종료되었습니다.');
+        finishMeeting(roomId, '최대 ' + mt.maxTurns + '턴을 마쳐 회의가 자동 종료되었습니다.');
       } else {
         mt.nextAgentId = mt.order[mt.turnCount % mt.order.length];
       }
       saveStore(store);
+      return;
     }
   }, 4000).unref();
 }
@@ -2106,7 +3046,11 @@ function printBanner() {
     '  상태 API: http://localhost:' + PORT + '/api/state',
     '',
     '  에이전트: ' + store.agents.map((a) => a.name + ' (' + a.id + ')').join(', '),
-    (GEMINI_ENABLED ? '  제미나이: 켜짐 (Google Gemini · ' + GEMINI_MODEL + ')' : '  제미나이: 꺼짐 (GEMINI_API_KEY 없음)'),    (OFFICE_KEY ? '  접속 키:  설정됨 (주소 끝에 ?key=... 필요)' : '  접속 키:  없음 (같은 PC에서만 쓰거나, 공개 시 OFFICE_KEY 설정 권장)'),
+    ...autoAgents.map((auto) => '  ' + auto.label + ': ' + (autoEnabledHere(auto)
+      ? '켜짐 (' + auto.activeModel + ')'
+      : '꺼짐 (' + (auto.id === 'gemini' ? 'GEMINI_API_KEY' : auto.id === 'exaone' ? 'EXAONE_API_KEY' : 'NVIDIA_API_KEY') + ' 없음)')),
+    '  사용자 호칭: ' + userNickname(),
+    (OFFICE_KEY ? '  접속 키:  설정됨 (주소 끝에 ?key=... 필요)' : '  접속 키:  없음 (같은 PC에서만 쓰거나, 공개 시 OFFICE_KEY 설정 권장)'),
     (DEMO ? '  데모 모드: 켜짐 (자동 응답 시뮬레이션)' : ''),
     '',
     '  종료: Ctrl + C',
@@ -2117,7 +3061,7 @@ function printBanner() {
 
 server.listen(PORT, HOST, () => {
   printBanner();
-  startGeminiHeartbeat();
+  startAutoHeartbeats();
   if (DEMO) startDemo();
 });
 

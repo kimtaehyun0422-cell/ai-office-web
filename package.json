@@ -1,8 +1,8 @@
 {
   "name": "ai-office-web",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "비서실 지시와 에이전트 회의방이 있는 AI 오피스 웹 앱 (의존성 없는 순수 Node.js)",
+  "description": "비서실 지시와 에이전트 회의방, 주제별 작업방이 있는 AI 오피스 웹 앱 (의존성 없는 순수 Node.js)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -10,7 +10,10 @@
     "test": "node test/smoke-test.js",
     "test:mentions": "node test/mention-test.js",
     "test:gemini": "node test/gemini-test.js",
-    "test:all": "node test/smoke-test.js && node test/mention-test.js && node test/gemini-test.js"
+    "test:staff": "node test/ai-staff-test.js",
+    "test:rooms": "node test/rooms-test.js",
+    "test:ui": "node test/ui-test.js",
+    "test:all": "node test/smoke-test.js && node test/mention-test.js && node test/gemini-test.js && node test/ai-staff-test.js && node test/rooms-test.js && node test/ui-test.js"
   },
   "engines": {
     "node": ">=18"

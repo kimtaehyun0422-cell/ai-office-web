@@ -1,0 +1,308 @@
+#!/usr/bin/env node
+'use strict';
+
+/*
+ * AI 오피스 — 화면(DOM) 테스트
+ * 실행: node test/ui-test.js
+ *
+ * 1) index.html / app.js 정적 검사 (필수 요소·캐시 버스터·API 연결)
+ * 2) jsdom 이 있으면 실제 화면을 띄워 방 탭·분담판·작업방 만들기/지우기·
+ *    호칭 저장·직원 숨기기·백업 버튼까지 눌러 봅니다.
+ *    (jsdom 이 없으면 1)만 검사하고 안내를 남깁니다. 외부 패키지는 쓰지 않습니다.)
+ *
+ * 임시 데이터 폴더를 쓰므로 실제 data/store.json 은 건드리지 않습니다.
+ */
+
+const { spawn, execFileSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '..');
+const SERVER = path.join(ROOT, 'server.js');
+let passed = 0;
+let failed = 0;
+
+function ok(condition, label, detail) {
+  if (condition) {
+    passed += 1;
+    console.log('  ✓ ' + label);
+  } else {
+    failed += 1;
+    console.error('  ✗ ' + label + (detail ? ' — ' + detail : ''));
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitFor(fn, timeout = 8000, step = 100) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    try {
+      const value = await fn();
+      if (value) return value;
+    } catch (_) { /* retry */ }
+    await sleep(step);
+  }
+  return null;
+}
+
+async function waitForServer(base, child, logs) {
+  for (let i = 0; i < 80; i += 1) {
+    if (child.exitCode !== null) throw new Error('서버가 일찍 종료되었습니다.\n' + logs.join(''));
+    try {
+      const res = await fetch(base + '/health', { signal: AbortSignal.timeout(1000) });
+      if (res.status) return;
+    } catch (_) { /* retry */ }
+    await sleep(150);
+  }
+  throw new Error('서버가 8초 안에 응답하지 않았습니다.\n' + logs.join(''));
+}
+
+async function stopServer(child) {
+  if (child.exitCode !== null) return child.exitCode;
+  child.kill('SIGTERM');
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_) {} resolve(null); }, 4000);
+    child.on('exit', (code) => { clearTimeout(timer); resolve(code); });
+  });
+}
+
+function startServer(port) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-office-ui-'));
+  const logs = [];
+  const child = spawn(process.execPath, [SERVER], {
+    env: Object.assign({}, process.env, {
+      PORT: String(port), OFFICE_DATA: dataDir, GEMINI_API_KEY: '', EXAONE_API_KEY: '', NVIDIA_API_KEY: ''
+    }),
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  child.stdout.on('data', (d) => logs.push(String(d)));
+  child.stderr.on('data', (d) => logs.push(String(d)));
+  return { child, dataDir, logs, base: 'http://127.0.0.1:' + port };
+}
+
+/* ------------------------------ 1) 정적 검사 ------------------------------ */
+
+function staticSuite() {
+  console.log('\n[1] 화면 정적 검사 (index.html · app.js)');
+  const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'public', 'styles.css'), 'utf8');
+
+  const mustHave = [
+    ['id="roomTabsExtra"', '방 탭을 담는 자리'],
+    ['id="newRoomBtn"', '+ 새 작업방 버튼'],
+    ['id="panel-topic"', '주제별 작업방 화면'],
+    ['id="topicChat"', '작업방 대화 영역'],
+    ['id="topicBoard"', '작업방 업무 분담판'],
+    ['id="topicMeetingBar"', '작업방 회의 바'],
+    ['id="directiveBoard"', '비서실 업무 분담판'],
+    ['id="chatBoard"', '채팅방 업무 분담판'],
+    ['id="directiveBoardSummary"', '분담판 1줄 요약'],
+    ['id="backupBtn"', '상단 백업 버튼'],
+    ['id="restoreBtn"', '상단 복구 버튼'],
+    ['id="restoreFile"', '복구 파일 선택'],
+    ['id="nicknameInput"', '호칭 입력'],
+    ['id="notifyToggle"', '응답 알림 스위치'],
+    ['id="notifyPermission"', '알림 권한 요청 버튼'],
+    ['id="apiAgents"', 'API 직원 상태'],
+    ['id="roomDialog"', '방 관리 창'],
+    ['id="settingsDialog"', '설정 창'],
+    ['id="topicLink"', '방 링크 복사 버튼']
+  ];
+  for (const [needle, label] of mustHave) {
+    ok(html.includes(needle), label + ' 가 있음');
+  }
+
+  ok(/styles\.css\?v=10/.test(html), 'styles.css 캐시 버스터 v=10');
+  ok(/app\.js\?v=10/.test(html), 'app.js 캐시 버스터 v=10');
+  ok(/mentions\.js\?v=10/.test(html), 'mentions.js 캐시 버스터 v=10');
+  ok(/viewport/.test(html) && /width=device-width/.test(html), '모바일 viewport 설정');
+  ok(/board-body/.test(html) && /aria-expanded/.test(html), '분담판이 접이식(aria-expanded)으로 만들어짐');
+  ok(/\.board \{/.test(css) && /max-height: 38vh/.test(css), '분담판 펼친 높이가 화면을 다 먹지 않게 제한됨');
+  ok(/\.tabs \{[^}]*overflow-x: auto/.test(css), '방 탭이 넘치면 가로 스크롤');
+
+  const apiRefs = [
+    ['/api/rooms', '방 목록·만들기'],
+    ['/api/backup', '백업 내려받기'],
+    ['/api/backup/restore', '백업 복구'],
+    ['/api/settings', '호칭 저장'],
+    ['/api/meeting', '회의 시작/종료'],
+    ['/assignments', '업무 분담 저장'],
+    ['/api/messages', '메시지']
+  ];
+  for (const [needle, label] of apiRefs) {
+    ok(app.includes(needle), label + ' API 를 화면이 사용함');
+  }
+  ok(/searchParams\.set\('room'/.test(app), '방 선택이 ?room=<id> 로 동기화됨');
+  ok(/Notification/.test(app) && /requestPermission/.test(app), '브라우저 알림 API 를 사용함');
+  ok(/localStorage/.test(app) && /aiOffice\.notify/.test(app), '알림 설정을 localStorage 에 저장');
+
+  for (const file of ['app.js', 'mentions.js']) {
+    let syntaxOk = true;
+    try {
+      execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', file)], { stdio: 'pipe' });
+    } catch (_) {
+      syntaxOk = false;
+    }
+    ok(syntaxOk, file + ' 문법 검사 통과');
+  }
+}
+
+/* ------------------------------ 2) DOM 검사 ------------------------------ */
+
+async function domSuite(base) {
+  let jsdom = null;
+  try {
+    // 의존성 없는 저장소라 jsdom 은 있으면 쓰고, 없으면 건너뜁니다.
+    jsdom = require('jsdom');
+  } catch (_) {
+    console.log('\n[2] jsdom 이 없어 실제 화면 클릭 검사는 건너뜁니다. (정적 검사는 위에서 통과)');
+    return;
+  }
+
+  console.log('\n[2] 실제 화면 검사 (jsdom)');
+  const { JSDOM, VirtualConsole } = jsdom;
+  const vc = new VirtualConsole();
+  const pageErrors = [];
+  vc.on('jsdomError', (e) => {
+    if (!/Not implemented/.test(e.message)) pageErrors.push(e.message);
+  });
+
+  const dom = await JSDOM.fromURL(base + '/', {
+    runScripts: 'dangerously',
+    resources: 'usable',
+    pretendToBeVisual: true,
+    virtualConsole: vc,
+    beforeParse(window) {
+      window.fetch = (input, init) => fetch(new URL(String(input), base), init);
+      window.confirm = () => true;
+      window.Notification = undefined;
+    }
+  });
+  const { window } = dom;
+  const doc = window.document;
+  const $ = (sel) => doc.querySelector(sel);
+  const $$ = (sel) => Array.from(doc.querySelectorAll(sel));
+
+  try {
+    const ready = await waitFor(() => $('.agent-card'), 8000);
+    ok(!!ready, '화면이 열리고 에이전트 카드가 그려짐');
+    await sleep(400);
+
+    ok(!!$('#tab-directive') && !!$('#tab-chat') && !!$('#newRoomBtn'), '방 탭 2개 + 새 작업방 버튼');
+    const summary = ($('#directiveBoardSummary') || {}).textContent || '';
+    ok(summary.trim().length > 0, '분담판에 1줄 요약이 보임', summary);
+    ok($('#directiveBoardBody').hidden === true, '분담판은 처음에 접혀 있음');
+
+    $('#directiveBoardToggle').click();
+    await sleep(150);
+    ok($('#directiveBoardBody').hidden === false, '분담판을 누르면 펼쳐짐');
+    ok($$('#directiveBoardMembers .board-member').length >= 2, '펼치면 직원 카드가 보임');
+
+    const roleInput = $('#directiveBoardMembers .board-member .bm-role');
+    roleInput.value = '화면 테스트 역할';
+    $('#directiveBoardSave').click();
+    const roleSaved = await waitFor(async () => {
+      const st = await (await fetch(base + '/api/state')).json();
+      const room = (st.roomList || []).find((x) => x.id === 'directive');
+      return room && room.assignments.some((a) => a.role === '화면 테스트 역할');
+    }, 5000);
+    ok(!!roleSaved, '분담판 역할 저장이 서버에 반영됨');
+
+    // 작업방 만들기
+    $('#newRoomBtn').click();
+    await sleep(100);
+    ok($('#roomDialog').hasAttribute('open'), '새 작업방 창이 열림');
+    $('#roomNameInput').value = '오키나와 여행';
+    $('#roomEmojiInput').value = '🏝';
+    $('#roomForm').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    const tab = await waitFor(() => $$('#roomTabsExtra .tab-wrap').find((x) => /오키나와/.test(x.textContent || '')), 6000);
+    ok(!!tab, '작업방 탭이 생김');
+    ok($('#panel-topic').hidden === false, '작업방 화면이 보임');
+    ok(/room=r_/.test(window.location.search), '주소에 ?room=<id> 가 붙음', window.location.search);
+
+    // 작업방에서 메시지 보내기
+    $('#topicInput').value = '오키나와 일정 짜줘';
+    $('#topicInput').dispatchEvent(new window.Event('input', { bubbles: true }));
+    ok($('#topicSend').disabled === false, '작업방 전송 버튼이 활성화됨');
+    $('#topicSend').click();
+    const sentMsg = await waitFor(() => $$('#topicChat .msg').length > 0, 6000);
+    ok(!!sentMsg, '작업방에 메시지가 그려짐');
+    ok(!!$('#topicLink'), '방 링크 복사 버튼이 있음');
+
+    // 방 이름 바꾸기
+    $('#roomTabsExtra .tab-menu').click();
+    await sleep(100);
+    $('#roomNameInput').value = '오키나와 3박4일';
+    $('#roomForm').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    const renamed = await waitFor(() => /오키나와 3박4일/.test(($('#roomTabsExtra .tab-wrap') || {}).textContent || ''), 6000);
+    ok(!!renamed, '탭에서 방 이름이 바뀜');
+
+    // 호칭 저장
+    $('#settingsBtn').click();
+    await sleep(100);
+    ok($('#settingsDialog').hasAttribute('open'), '설정 창이 열림');
+    $('#nicknameInput').value = '대표님';
+    $('#nicknameSave').click();
+    const nick = await waitFor(async () => {
+      const st = await (await fetch(base + '/api/state')).json();
+      return st.office && st.office.userNickname === '대표님';
+    }, 5000);
+    ok(!!nick, '호칭이 저장되고 화면에 반영됨');
+
+    // 직원 숨기기 → 방 목록/멘션에서 빠짐
+    const hideBtn = $$('#agentEditor .agent-row .mini-btn').find((b) => b.textContent === '숨기기');
+    ok(!!hideBtn, '설정에 숨기기 버튼이 있음');
+    hideBtn.click();
+    const hidden = await waitFor(async () => {
+      const st = await (await fetch(base + '/api/state')).json();
+      return st.office.settings.hiddenAgents.length === 1;
+    }, 6000);
+    ok(!!hidden, '직원을 숨길 수 있음');
+    $('#settingsClose').click();
+    await sleep(300);
+    ok($$('#directiveAgents .agent-card').length === 1, '숨긴 직원은 방 목록에서 빠짐');
+    ok($$('#directiveMentions .mention-chip').length === 2, '숨긴 직원은 멘션 목록에서 빠짐 (@all + 1명)');
+
+    // 백업 내려받기 경로
+    const backup = await (await fetch(base + '/api/backup')).json();
+    ok(backup.kind === 'ai-office-backup' && (backup.store.roomList || []).length === 3, '백업 JSON 에 방 3개가 담김');
+
+    // 작업방 지우기
+    $('#roomTabsExtra .tab-menu').click();
+    await sleep(100);
+    ok($('#roomDeleteBtn').hidden === false, '방 관리 창에 삭제 버튼이 보임');
+    $('#roomDeleteBtn').click();
+    const deleted = await waitFor(() => $$('#roomTabsExtra .tab-wrap').length === 0, 6000);
+    ok(!!deleted, '작업방을 지우면 탭에서 사라짐');
+    ok($('#panel-directive').hidden === false, '방을 지우면 비서실 지시로 돌아옴');
+
+    ok(pageErrors.length === 0, '화면 스크립트 오류 없음', pageErrors.slice(0, 3).join(' | '));
+  } finally {
+    try { window.close(); } catch (_) { /* ignore */ }
+  }
+}
+
+(async () => {
+  console.log('AI 오피스 화면 테스트');
+  const ctx = startServer(3355);
+  try {
+    staticSuite();
+    await waitForServer(ctx.base, ctx.child, ctx.logs);
+    let r = await fetch(ctx.base + '/');
+    const html = await r.text();
+    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=10'), '서버가 새 화면을 내려줌');
+    await domSuite(ctx.base);
+  } catch (err) {
+    failed += 1;
+    console.error('\n테스트 중 오류:', err);
+  } finally {
+    const code = await stopServer(ctx.child);
+    ok(code === 0, '서버가 깔끔하게 종료됨');
+    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
+  }
+  console.log('\n결과: ' + passed + ' 통과, ' + failed + ' 실패');
+  process.exit(failed ? 1 : 0);
+})();
