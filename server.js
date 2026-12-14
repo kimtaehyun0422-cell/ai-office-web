@@ -72,8 +72,10 @@ const NVIDIA_TIMEOUT_MS = clampInt(process.env.NVIDIA_TIMEOUT_MS, 2000, 120000, 
 const NVIDIA_ENABLED = !!NVIDIA_API_KEY;
 const NVIDIA_CONTEXT = Nvidia.CONTEXT_MESSAGES;
 const NVIDIA_MAX_REPLY = 1200;
+// 앞 모델이 내려가거나 일시 장애(DEGRADED)일 때 차례로 시도합니다.
+// 2026-12-14 실호출 검증: super-vl → nano-omni → laguna 순서로 모두 한국어 답이 나옵니다.
 const NVIDIA_FALLBACK_MODELS = String(process.env.NVIDIA_MODEL_FALLBACKS
-  || 'nvidia/nemotron-3.5-lightning-30b-a3b,z-ai/glm-5.3-flash')
+  || 'nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning,poolside/laguna-xs-2.1')
   .split(',').map((s) => s.trim()).filter(Boolean);
 let nvidiaActiveModel = NVIDIA_MODEL;
 
@@ -647,11 +649,13 @@ async function processAutoQueue(auto) {
   }
 }
 
-// 모델이 없거나 단종되어 "not found" 가 오면 예비 모델로 한 번 더 시도합니다.
+// 모델이 없거나 단종된 경우("not found")뿐 아니라, NVIDIA NIM 이 그 모델을 잠시 내렸을 때
+// 오는 400 DEGRADED / 503 Overloaded 같은 일시 장애도 예비 모델로 넘어가도록 잡습니다.
 function isModelUnavailable(err) {
   if (!err) return false;
   if (err.status === 404 || err.status === 410) return true;
   const msg = String(err.message || '').toLowerCase();
+  if (/degraded|cannot be invoked|temporarily unavailable|overloaded|is not available|not available|service unavailable/.test(msg)) return true;
   return /not found|not_found|is not supported|no longer available|does not exist|unknown model|unsupported model|invalid model|deprecated/.test(msg);
 }
 
