@@ -124,13 +124,24 @@ function staticSuite() {
     ok(/<option value="5" selected>/.test(block), id + ' 기본값은 5턴');
     ok(!/<option value="(2|4|6|8)"/.test(block), id + ' 에 2·4·6·8턴 옵션이 없음');
   }
-  ok(/id="chatMeetingProgress">최대 5턴</.test(html), '채팅방 회의 바 초기 문구가 최대 5턴');
-  ok(/id="topicMeetingProgress">최대 5턴</.test(html), '작업방 회의 바 초기 문구가 최대 5턴');
+  ok(/id="chatMeetingProgress">최대 5턴 · 30분</.test(html), '채팅방 회의 바 초기 문구가 최대 5턴 · 30분');
+  ok(/id="topicMeetingProgress">최대 5턴 · 30분</.test(html), '작업방 회의 바 초기 문구가 최대 5턴 · 30분');
   ok(/TURN_OPTIONS = \[5, 10, 15, 20\]/.test(app), 'app.js 가 5·10·15·20턴만 쓰도록 정의함');
   ok(/renderMeetingBar\(room\);/.test(app), '턴 선택 change 이벤트가 회의 바를 다시 그림');
 
+  // 회의 제한 시간: 10 · 20 · 30(기본) · 60분 선택칸
+  for (const id of ['chatDuration', 'topicDuration']) {
+    const block = (html.match(new RegExp('<select id="' + id + '"[\\s\\S]*?</select>')) || [''])[0];
+    const values = Array.from(block.matchAll(/<option value="(\d+)"/g)).map((m) => m[1]);
+    ok(values.join(',') === '10,20,30,60', id + ' 에 10·20·30·60분 옵션이 순서대로 있음', values.join(','));
+    ok(/<option value="30" selected>/.test(block), id + ' 기본값은 30분');
+  }
+  ok(/DURATION_OPTIONS = \[10, 20, 30, 60\]/.test(app), 'app.js 가 10·20·30·60분만 쓰도록 정의함');
+  ok(/DEFAULT_DURATION = 30/.test(app), 'app.js 회의 제한 시간 기본값이 30분');
+  ok(/durationMinutes/.test(app), '회의 시작 요청이 durationMinutes 를 보냄');
+
   ok(/styles\.css\?v=10/.test(html), 'styles.css 캐시 버스터 v=10');
-  ok(/app\.js\?v=13/.test(html), 'app.js 캐시 버스터 v=13');
+  ok(/app\.js\?v=14/.test(html), 'app.js 캐시 버스터 v=14');
   ok(/mentions\.js\?v=10/.test(html), 'mentions.js 캐시 버스터 v=10');
   ok(/viewport/.test(html) && /width=device-width/.test(html), '모바일 viewport 설정');
   ok(/board-body/.test(html) && /aria-expanded/.test(html), '분담판이 접이식(aria-expanded)으로 만들어짐');
@@ -310,27 +321,64 @@ async function domSuite(base) {
     await sleep(300);
     const idleShown = await waitFor(() => {
       const bar = $('#chatMeetingProgress');
-      return bar && !$('#chatMeetingBar').classList.contains('live') && bar.textContent === '최대 10턴';
+      return bar && !$('#chatMeetingBar').classList.contains('live') && bar.textContent === '최대 10턴 · 30분';
     }, 9000);
-    ok(!!idleShown, '대기 중 뱃지는 지난 회의 8턴이 아니라 드롭다운 값(가장 가까운 10턴)을 보여 줌',
+    ok(!!idleShown, '대기 중 뱃지는 지난 회의 8턴이 아니라 드롭다운 값(가장 가까운 10턴) · 30분을 보여 줌',
       ($('#chatMeetingProgress') || {}).textContent);
+    ok(($('#chatDuration') || {}).value === '30', '대기 중 제한 시간 칸은 기본 30분', ($('#chatDuration') || {}).value);
     ok(($('#chatMaxTurns') || {}).value === '10', '대기 중 드롭다운도 10턴으로 맞춰져 빈칸이 아님', ($('#chatMaxTurns') || {}).value);
     ok(/10턴/.test(($('#directiveMeetingHint') || {}).textContent || ''), '비서실 안내도 지난 8턴이 아니라 고를 수 있는 10턴으로 맞춰짐',
       ($('#directiveMeetingHint') || {}).textContent);
 
     $('#chatMaxTurns').value = '20';
     $('#chatMaxTurns').dispatchEvent(new window.Event('change', { bubbles: true }));
-    ok($('#chatMeetingProgress').textContent === '최대 20턴', '드롭다운을 20턴으로 바꾸면 뱃지가 바로 최대 20턴',
+    ok($('#chatMeetingProgress').textContent === '최대 20턴 · 30분', '드롭다운을 20턴으로 바꾸면 뱃지가 바로 최대 20턴 · 30분',
       $('#chatMeetingProgress').textContent);
     ok(/최대 20턴/.test(($('#chatHint') || {}).textContent || ''), '안내 문구도 바로 최대 20턴으로 바뀜',
       ($('#chatHint') || {}).textContent);
-    await sleep(2600);
-    ok($('#chatMeetingProgress').textContent === '최대 20턴', '잠시 뒤 상태를 새로 그려도 고른 값 20턴이 유지됨',
+
+    $('#chatDuration').value = '60';
+    $('#chatDuration').dispatchEvent(new window.Event('change', { bubbles: true }));
+    ok($('#chatMeetingProgress').textContent === '최대 20턴 · 60분', '제한 시간을 60분으로 바꾸면 뱃지가 바로 최대 20턴 · 60분',
       $('#chatMeetingProgress').textContent);
+    ok(/60분/.test(($('#chatHint') || {}).textContent || ''), '안내 문구도 바로 60분으로 바뀜',
+      ($('#chatHint') || {}).textContent);
+    await sleep(2600);
+    ok($('#chatMeetingProgress').textContent === '최대 20턴 · 60분', '잠시 뒤 상태를 새로 그려도 고른 값 20턴 · 60분이 유지됨',
+      $('#chatMeetingProgress').textContent);
+    ok($('#chatDuration').value === '60', '새로 그려도 제한 시간 칸은 고른 60분', $('#chatDuration').value);
+
+    // 고른 턴·시간 그대로 회의가 시작되는지 (서버까지 확인)
+    // 앞에서 숨긴 직원을 다시 보이게 해야 회의 참석자가 2명 이상이 됩니다.
+    const stHidden = await (await fetch(base + '/api/state')).json();
+    const hiddenId = ((stHidden.office.settings.hiddenAgents) || [])[0];
+    if (hiddenId) {
+      await fetch(base + '/api/agents', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: hiddenId, hidden: false })
+      });
+      await waitFor(async () => {
+        const st3 = await (await fetch(base + '/api/state')).json();
+        return (st3.office.settings.hiddenAgents || []).length === 0;
+      }, 5000);
+      await sleep(300);
+    }
+    $('#chatMeetingToggle').click();
+    const startedWithChoice = await waitFor(async () => {
+      const st2 = await (await fetch(base + '/api/state')).json();
+      const mt2 = (st2.meetingsByRoom || {}).chat || {};
+      return mt2.active === true && mt2.maxTurns === 20 && mt2.durationMinutes === 60;
+    }, 8000);
+    ok(!!startedWithChoice, '회의 시작을 누르면 고른 20턴 · 60분으로 회의가 열림');
+    await apiPost('/api/meeting', { action: 'stop', room: 'chat' });
+    await sleep(300);
 
     $('#tab-directive').click();
     await sleep(250);
     ok(/20턴/.test(($('#directiveMeetingHint') || {}).textContent || ''), '비서실 안내 문구도 지난 회의 값이 아니라 고른 20턴으로 바뀜',
+      ($('#directiveMeetingHint') || {}).textContent);
+    ok(/60분/.test(($('#directiveMeetingHint') || {}).textContent || ''), '비서실 안내 문구도 고른 60분을 보여 줌',
       ($('#directiveMeetingHint') || {}).textContent);
 
     ok(pageErrors.length === 0, '화면 스크립트 오류 없음', pageErrors.slice(0, 3).join(' | '));
@@ -347,7 +395,7 @@ async function domSuite(base) {
     await waitForServer(ctx.base, ctx.child, ctx.logs);
     let r = await fetch(ctx.base + '/');
     const html = await r.text();
-    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=13'), '서버가 새 화면을 내려줌');
+    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=14'), '서버가 새 화면을 내려줌');
     await domSuite(ctx.base);
   } catch (err) {
     failed += 1;

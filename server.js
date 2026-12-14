@@ -114,7 +114,10 @@ const MAX_ATTACHMENTS = 10;
 const MAX_FILE_NAME = 120;
 const MAX_MENTIONS = 10;
 const DEFAULT_HEARTBEAT = 25;
-const DEFAULT_DURATION_MIN = 10;
+// 회의 제한 시간 기본값은 30분입니다. 화면에서는 10·20·30·60분 중에서 고를 수 있습니다.
+const DEFAULT_DURATION_MIN = 30;
+// 예전 기본값(10분)으로 저장된 회의를 30분으로 옮길 때, 사용자가 직접 고른 10분은 건드리지 않습니다.
+const LEGACY_DURATION_MIN = 10;
 
 // 회의 기본 발언 순서 (사용자가 정한 순서): 제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원
 // 여기 없는 직원(사용자가 직접 추가한 에이전트)은 뒤에 붙습니다.
@@ -232,7 +235,9 @@ function emptyMeeting() {
   return {
     active: false, maxTurns: 5, turnCount: 0,
     order: [], nextAgentId: null,
-    startedAt: null, endedAt: null, durationMinutes: DEFAULT_DURATION_MIN
+    startedAt: null, endedAt: null, durationMinutes: DEFAULT_DURATION_MIN,
+    // 사용자가 직접 고른 시간인지 (아니면 기본값 → 예전 기본값이면 30분으로 옮깁니다)
+    durationChosen: false
   };
 }
 
@@ -244,6 +249,12 @@ function normalizeMeeting(src, agents) {
   mt.maxTurns = clampInt(mt.maxTurns, 1, 30, 5);
   mt.turnCount = clampInt(mt.turnCount, 0, 9999, 0);
   mt.durationMinutes = clampInt(mt.durationMinutes, 1, 240, DEFAULT_DURATION_MIN);
+  mt.durationChosen = !!mt.durationChosen;
+  // 진행 중인 회의는 그대로 두고, 대기 중인 회의만 옛 기본값(10분)을 새 기본값(30분)으로 옮깁니다.
+  // 사용자가 직접 고른 10분(durationChosen)은 그대로 둡니다.
+  if (!mt.active && !mt.durationChosen && mt.durationMinutes === LEGACY_DURATION_MIN) {
+    mt.durationMinutes = DEFAULT_DURATION_MIN;
+  }
   mt.order = Array.isArray(mt.order) ? mt.order.filter((id) => ids.indexOf(id) >= 0) : [];
   mt.order = Array.from(new Set(mt.order));
   // 비어 있거나 예전 기본값(직원 목록 순서 그대로)으로 저장돼 있으면 새 기본 순서를 씁니다.
@@ -1155,6 +1166,7 @@ function meetingViewFor(roomId) {
     endsAt: meetingEndsAt(mt),
     endedAt: mt.endedAt,
     durationMinutes: mt.durationMinutes,
+    durationChosen: !!mt.durationChosen,
     elapsedSec: mt.startedAt ? Math.max(0, Math.round((nowMs() - Date.parse(mt.startedAt)) / 1000)) : 0
   };
 }
@@ -2265,7 +2277,8 @@ async function postMeeting(req, res) {
       return fail(res, 409, 'MEETING_ALREADY_ACTIVE', '이미 회의가 진행 중입니다.', { meeting: meetingViewFor(room) });
     }
     const maxTurns = clampInt(body.maxTurns, 1, 30, mt.maxTurns || 5);
-    const durationMinutes = clampInt(body.durationMinutes, 1, 240, mt.durationMinutes || DEFAULT_DURATION_MIN);
+    const durationMinutes = clampInt(body.durationMinutes, 1, 240, DEFAULT_DURATION_MIN);
+    const durationChosen = body.durationMinutes !== undefined && body.durationMinutes !== null && body.durationMinutes !== '';
     let order = Array.isArray(body.order) ? body.order.map((x) => findAgent(x)).filter(Boolean).map((a) => a.id) : null;
     // order 를 비우면 기본 발언 순서(제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원)로 회의합니다.
     order = order && order.length >= 2 ? order : defaultMeetingOrder(visibleAgents());
@@ -2281,6 +2294,7 @@ async function postMeeting(req, res) {
     mt.startedAt = nowIso();
     mt.endedAt = null;
     mt.durationMinutes = durationMinutes;
+    mt.durationChosen = durationChosen;
     addMessage({
       room, sender: 'system', senderName: '시스템',
       text: '회의를 시작합니다. 최대 ' + maxTurns + '턴 · 순서 ' + order.map(agentName).join(' → ')
@@ -2648,7 +2662,7 @@ function guideJson(req, url) {
       { method: 'POST', path: '/api/upload', description: '사진·파일을 올립니다. 본문: { filename, mimeType, dataBase64 } (최대 ' + MAX_UPLOAD_LABEL + '). 돌아온 file.url 을 attachments 에 넣어 메시지로 보내면 상대가 읽습니다.' },
       { method: 'GET', path: '/uploads/<storedName>', description: '올린 파일을 받습니다. 이미지는 그대로, 그 밖의 파일은 다운로드로 내려갑니다.' },
       { method: 'POST', path: '/api/heartbeat', description: '에이전트 확인 시각을 갱신합니다. 본문: { agentId }' },
-      { method: 'POST', path: '/api/meeting', description: '회의를 시작/종료합니다. 본문: { action: "start"|"stop", room, maxTurns, order } — room 을 비우면 chat 방입니다.' },
+      { method: 'POST', path: '/api/meeting', description: '회의를 시작/종료합니다. 본문: { action: "start"|"stop", room, maxTurns, durationMinutes, order } — room 을 비우면 chat 방이고, durationMinutes 를 비우면 30분입니다.' },
       { method: 'GET', path: '/api/rooms', description: '방 목록(기본 방 2개 + 주제별 작업방)을 조회합니다. 각 방의 메시지 수, 회의 상태, 업무 분담판이 함께 들어 있습니다.' },
       { method: 'POST', path: '/api/rooms', description: '주제별 작업방을 만듭니다. 본문: { name, emoji }' },
       { method: 'PATCH', path: '/api/rooms/:id', description: '작업방 이름/이모지를 바꿉니다. 본문: { name, emoji } (기본 방은 ROOM_LOCKED)' },
@@ -2726,7 +2740,7 @@ function guideMarkdown(req, url) {
     '본문: `{ "agentId": "muse" }` → 마지막 확인 시각이 갱신되고 화면에 "연결됨"으로 표시됩니다.',
     '',
     '### POST /api/meeting',
-    '본문: `{ "action": "start", "maxTurns": 5, "order": ["muse", "pickle"] }` 또는 `{ "action": "stop" }`.',
+    '본문: `{ "action": "start", "maxTurns": 5, "durationMinutes": 30, "order": ["muse", "pickle"] }` 또는 `{ "action": "stop" }`.',
     '`order` 를 빼면 기본 발언 순서 **제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원** 중 지금 있는 직원 순서로 회의합니다.',
     '회의는 정해진 턴 수를 채우거나 시간이 지나면 자동 종료됩니다.',
     '',
@@ -2915,7 +2929,7 @@ function apiTable() {
     ['POST', '/api/upload', '사진·파일 업로드 { filename, mimeType, dataBase64 } → file.url'],
     ['GET', '/uploads/&lt;storedName&gt;', '올린 파일 받기 (이미지는 바로, 그 밖의 파일은 다운로드)'],
     ['POST', '/api/heartbeat', '확인 시각 갱신 { agentId }'],
-    ['POST', '/api/meeting', '회의 제어 { action: "start"|"stop", maxTurns, order }']
+    ['POST', '/api/meeting', '회의 제어 { action: "start"|"stop", maxTurns, durationMinutes, order }']
   ];
   return '<table><thead><tr><th>메서드</th><th>경로</th><th>설명</th></tr></thead><tbody>'
     + rows.map((r) => '<tr><td><span class="method">' + r[0] + '</span></td><td><code>' + r[1] + '</code></td><td>' + r[2] + '</td></tr>').join('')

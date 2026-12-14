@@ -19,6 +19,9 @@ const STORAGE = {
 const MAX_FILE_BYTES = 30 * 1024 * 1024;
 const MAX_FILES = 10;
 const TURN_OPTIONS = [5, 10, 15, 20];
+// 회의 제한 시간은 10·20·30·60분 중에서 고르고, 기본은 30분입니다.
+const DURATION_OPTIONS = [10, 20, 30, 60];
+const DEFAULT_DURATION = 30;
 const BUILTIN_ROOMS = ['directive', 'chat'];
 
 const S = {
@@ -37,6 +40,7 @@ const S = {
   sending: false,
   keyWarned: false,
   turnChoice: {},
+  durationChoice: {},
   agentSig: '',
   mentionSig: '',
   pending: {},
@@ -199,6 +203,7 @@ function buildUI(kind) {
     meetingNext: id('MeetingNext'),
     meetingToggle: id('MeetingToggle'),
     maxTurns: id('MaxTurns'),
+    duration: id('Duration'),
     hint: id('Hint'),
     turnHint: kind === 'directive' ? id('MeetingHint') : id('TurnHint'),
     link: id('Link'),
@@ -235,7 +240,7 @@ function meetingOf(room) {
   if (rec && rec.meeting) return rec.meeting;
   if (S.meetings[room]) return S.meetings[room];
   if (room === 'chat' && S.meeting) return S.meeting;
-  return { active: false, maxTurns: 5, durationMinutes: 10, order: [], orderNames: [], turnCount: 0 };
+  return { active: false, maxTurns: 5, durationMinutes: DEFAULT_DURATION, order: [], orderNames: [], turnCount: 0 };
 }
 
 // 회의 최대 턴은 5·10·15·20 중에서만 고를 수 있어요.
@@ -253,6 +258,21 @@ function chosenTurnsOf(room, u, meeting) {
   const fromSelect = u && u.maxTurns ? snapTurns(u.maxTurns.value) : 0;
   if (fromSelect) return fromSelect;
   return snapTurns(meeting && meeting.maxTurns ? meeting.maxTurns : TURN_OPTIONS[0]);
+}
+
+// 회의 제한 시간도 10·20·30·60분 중에서만 고를 수 있어요. (예전 10분 값은 그대로 살립니다)
+function snapDuration(value) {
+  const n = Number(value) || 0;
+  if (DURATION_OPTIONS.indexOf(n) >= 0) return n;
+  return DURATION_OPTIONS.reduce((best, cur) => (Math.abs(cur - n) < Math.abs(best - n) ? cur : best), DEFAULT_DURATION);
+}
+
+// 회의가 대기 중일 때 화면에 보여 줄 제한 시간: 사용자가 고른 값 → 드롭다운 값 → 기본 30분
+function chosenDurationOf(room, u, meeting) {
+  if (S.durationChoice[room]) return snapDuration(S.durationChoice[room]);
+  const fromSelect = u && u.duration ? snapDuration(u.duration.value) : 0;
+  if (fromSelect) return fromSelect;
+  return snapDuration(meeting && meeting.durationMinutes ? meeting.durationMinutes : DEFAULT_DURATION);
 }
 
 function boardOf(room) {
@@ -731,13 +751,16 @@ function renderChrome() {
   const turnLabel = meeting.active
     ? (meeting.maxTurns || TURN_OPTIONS[0])
     : (S.turnChoice.chat ? snapTurns(S.turnChoice.chat) : snapTurns(meeting.maxTurns || TURN_OPTIONS[0]));
+  const durationLabel = meeting.active
+    ? snapDuration(meeting.durationMinutes || DEFAULT_DURATION)
+    : chosenDurationOf('chat', ui('chat'), meeting);
   let meetingHint = '여러 에이전트가 번갈아 회의를 하려면 ‘에이전트 채팅방’ 탭을 열어 보세요.';
   if (names.length === 2) {
     meetingHint = names[0] + josa(names[0], '과', '와') + ' ' + names[1] + josa(names[1], '이', '가') + ' '
-      + turnLabel + '턴 번갈아 회의 후 자동 종료 (약 ' + meeting.durationMinutes + '분 소요)';
+      + turnLabel + '턴 번갈아 회의 후 자동 종료 (최대 ' + durationLabel + '분)';
   } else if (names.length > 2) {
-    meetingHint = names.length + '명이 ' + turnLabel + '턴 번갈아 회의 후 자동 종료 (약 '
-      + meeting.durationMinutes + '분 소요)';
+    meetingHint = names.length + '명이 ' + turnLabel + '턴 번갈아 회의 후 자동 종료 (최대 '
+      + durationLabel + '분)';
   }
   if (du.hint) du.hint.textContent = agentName + josa(agentName, '이', '가') + ' ' + sec + '초마다 새 지시를 확인하고 답변해요.';
   if (du.turnHint) du.turnHint.textContent = meetingHint;
@@ -1197,16 +1220,26 @@ function renderMeetingBar(room) {
     if (!active && choice) u.maxTurns.value = String(snapTurns(choice));
     else if (!active && meeting.maxTurns && !u.maxTurns.dataset.touched) u.maxTurns.value = String(snapTurns(meeting.maxTurns));
   }
+  if (u.duration) {
+    u.duration.disabled = active;
+    const picked = S.durationChoice[room];
+    if (!active && picked) u.duration.value = String(snapDuration(picked));
+    else if (!active && !u.duration.dataset.touched) u.duration.value = String(snapDuration(meeting.durationMinutes));
+  }
   const shownTurns = active
     ? (meeting.maxTurns || chosenTurnsOf(room, u, meeting))
     : chosenTurnsOf(room, u, meeting);
+  // 진행 중에는 실제로 돌고 있는 회의의 시간, 대기 중에는 다음에 시작할 때 쓸 시간을 보여 줍니다.
+  const shownMinutes = active
+    ? snapDuration(meeting.durationMinutes || DEFAULT_DURATION)
+    : chosenDurationOf(room, u, meeting);
 
   u.meetingBar.classList.toggle('live', active);
   if (u.meetingState) u.meetingState.textContent = active ? '회의 진행 중' : '회의 대기 중';
   if (u.meetingProgress) {
     u.meetingProgress.textContent = active
-      ? (meeting.turnCount || 0) + ' / ' + shownTurns + '턴'
-      : '최대 ' + shownTurns + '턴';
+      ? (meeting.turnCount || 0) + ' / ' + shownTurns + '턴 · ' + shownMinutes + '분'
+      : '최대 ' + shownTurns + '턴 · ' + shownMinutes + '분';
   }
 
   if (u.meetingNext) {
@@ -1216,7 +1249,7 @@ function renderMeetingBar(room) {
       const b = document.createElement('b');
       b.textContent = meeting.nextAgentName || '대기 중';
       u.meetingNext.appendChild(b);
-      u.meetingNext.appendChild(document.createTextNode(' · ' + (meeting.durationMinutes || 10) + '분 후 자동 종료'));
+      u.meetingNext.appendChild(document.createTextNode(' · ' + shownMinutes + '분 후 자동 종료'));
     } else if (meeting.endedAt) {
       u.meetingNext.textContent = '최근 회의가 종료되었어요. 다시 시작할 수 있어요.';
     } else {
@@ -1234,7 +1267,7 @@ function renderMeetingBar(room) {
       u.hint.textContent = '데모 모드로 실행 중이에요. 에이전트가 자동으로 답장하고 발언해요.';
     } else if (u.kind !== 'directive') {
       u.hint.textContent = '회의는 최대 ' + shownTurns + '턴, '
-        + (meeting.durationMinutes || 10) + '분이 지나면 자동으로 끝나요.';
+        + shownMinutes + '분이 지나면 자동으로 끝나요.';
     }
   }
   if (u.turnHint && u.kind !== 'directive') {
@@ -1612,14 +1645,17 @@ async function toggleMeeting(room) {
       toast('회의를 종료했어요.');
     } else {
       const maxTurns = snapTurns((u.maxTurns && Number(u.maxTurns.value)) || 5);
+      const durationMinutes = snapDuration((u.duration && Number(u.duration.value)) || DEFAULT_DURATION);
       S.turnChoice[room] = maxTurns;
+      S.durationChoice[room] = durationMinutes;
       if (u.maxTurns) u.maxTurns.dataset.touched = '1';
+      if (u.duration) u.duration.dataset.touched = '1';
       // 순서는 서버 기본값(제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원)을 그대로 씁니다.
       await api('/api/meeting', {
         method: 'POST',
-        body: JSON.stringify({ action: 'start', room, maxTurns })
+        body: JSON.stringify({ action: 'start', room, maxTurns, durationMinutes })
       });
-      toast('회의를 시작했어요. 에이전트들이 순서대로 발언해요.');
+      toast('회의를 시작했어요. 최대 ' + maxTurns + '턴 · ' + durationMinutes + '분이에요.');
     }
     await loadMessages(room);
     await loadState();
@@ -2261,6 +2297,16 @@ function init() {
         S.turnChoice[room] = snapTurns(e.currentTarget.value);
         e.currentTarget.dataset.touched = '1';
         // 대기 중에도 뱃지(최대 N턴)와 안내 문구가 바로 바뀌도록 다시 그립니다.
+        renderMeetingBar(room);
+        renderChrome();
+      });
+    }
+    if (u.duration) {
+      u.duration.addEventListener('change', (e) => {
+        const room = roomOfKind(kind);
+        S.durationChoice[room] = snapDuration(e.currentTarget.value);
+        e.currentTarget.dataset.touched = '1';
+        // 대기 중에도 뱃지(최대 N분)와 안내 문구가 바로 바뀌도록 다시 그립니다.
         renderMeetingBar(room);
         renderChrome();
       });

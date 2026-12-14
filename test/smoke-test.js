@@ -201,6 +201,69 @@ async function mainSuite() {
     });
     ok(r.status === 200 && r.json.meeting.active === false, '20턴 회의도 중간에 멈출 수 있음');
 
+    // 회의 제한 시간: 따로 안 보내면 기본 30분, 보내면 그 시간 그대로
+    r = await api('/api/meeting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'start', maxTurns: 12, order: ['muse', 'pickle'] })
+    });
+    ok(r.status === 200 && r.json.meeting.durationMinutes === 30, '회의 시간을 안 보내면 기본 30분',
+      String(r.json && r.json.meeting && r.json.meeting.durationMinutes));
+    ok(r.json.meeting.durationChosen === false, '시간을 안 보낸 회의는 아직 직접 고른 시간이 아님',
+      String(r.json && r.json.meeting && r.json.meeting.durationChosen));
+    const defaultMeetingEndsAt = Date.parse(r.json.meeting.endsAt) - Date.parse(r.json.meeting.startedAt);
+    ok(Math.round(defaultMeetingEndsAt / 60000) === 30, '기본 회의의 자동 종료 시각도 30분 뒤',
+      String(defaultMeetingEndsAt / 60000) + '분');
+    r = await api('/api/meeting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'stop' })
+    });
+    ok(r.status === 200 && r.json.meeting.active === false, '기본 30분 회의도 중간에 멈출 수 있음');
+
+    r = await api('/api/meeting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'start', maxTurns: 12, durationMinutes: 60, order: ['muse', 'pickle'] })
+    });
+    ok(r.status === 200 && r.json.meeting.durationMinutes === 60, '보낸 회의 시간(60분)이 그대로 적용됨',
+      String(r.json && r.json.meeting && r.json.meeting.durationMinutes));
+    ok(r.json.meeting.durationChosen === true, '직접 고른 시간은 durationChosen 으로 표시됨');
+    r = await api('/api/meeting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'stop' })
+    });
+    ok(r.status === 200 && r.json.meeting.durationMinutes === 60, '회의를 끝내도 고른 60분이 남음',
+      String(r.json && r.json.meeting && r.json.meeting.durationMinutes));
+
+    r = await api('/api/meeting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'start', maxTurns: 12, durationMinutes: 10, order: ['muse', 'pickle'] })
+    });
+    ok(r.status === 200 && r.json.meeting.durationMinutes === 10, '10분도 고를 수 있음', String(r.json && r.json.meeting && r.json.meeting.durationMinutes));
+    r = await api('/api/meeting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'stop' })
+    });
+    ok(r.status === 200 && r.json.meeting.durationMinutes === 10, '직접 고른 10분은 회의가 끝나도 10분 그대로',
+      String(r.json && r.json.meeting && r.json.meeting.durationMinutes));
+    r = await api('/api/meeting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'start', maxTurns: 12, durationMinutes: 999, order: ['muse', 'pickle'] })
+    });
+    ok(r.status === 200 && r.json.meeting.durationMinutes === 240, '너무 긴 시간은 240분으로 잘림',
+      String(r.json && r.json.meeting && r.json.meeting.durationMinutes));
+    r = await api('/api/meeting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'stop' })
+    });
+    ok(r.status === 200 && r.json.meeting.active === false, '시간 시험 회의도 정리됨');
+
     // 기본 발언 순서: 제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원 (없는 직원은 빠짐)
     r = await api('/api/meeting', {
       method: 'POST',

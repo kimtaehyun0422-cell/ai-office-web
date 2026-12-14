@@ -403,6 +403,40 @@ async function backupSuite() {
       '예전 기본 순서는 새 기본 순서(제미나이→피클AI→메타 뮤즈→엔비디아→엑사원)로 바뀜',
       JSON.stringify(r.json.meeting.order));
 
+    // 회의 제한 시간 기본값이 10 → 30분으로 바뀐 뒤의 백업 복구
+    // 대기 중 회의의 옛 기본값(10분)은 30분으로 옮기고, 진행 중이거나 직접 고른 10분은 그대로 둡니다.
+    const durPayload = JSON.parse(JSON.stringify(payload));
+    durPayload.store.meetings.chat = Object.assign({}, durPayload.store.meetings.chat, {
+      active: false, durationMinutes: 10, durationChosen: false
+    });
+    r = await post(api, '/api/backup/restore', durPayload);
+    ok(r.status === 200 && r.json.restored === true, '옛 기본 10분이 든 백업도 복구됨');
+    r = await api('/api/state');
+    ok(r.json.meeting.durationMinutes === 30, '대기 중 회의의 옛 기본값 10분은 30분으로 옮겨짐',
+      String(r.json.meeting.durationMinutes));
+
+    const activeDurPayload = JSON.parse(JSON.stringify(payload));
+    activeDurPayload.store.meetings.chat = Object.assign({}, activeDurPayload.store.meetings.chat, {
+      active: true, durationMinutes: 10, durationChosen: false, turnCount: 0,
+      startedAt: new Date().toISOString(), endedAt: null, nextAgentId: 'pickle'
+    });
+    r = await post(api, '/api/backup/restore', activeDurPayload);
+    ok(r.status === 200 && r.json.restored === true, '진행 중 10분 회의가 든 백업도 복구됨');
+    r = await api('/api/state');
+    ok(r.json.meeting.active === true && r.json.meeting.durationMinutes === 10,
+      '진행 중인 회의의 시간은 건드리지 않음', String(r.json.meeting.durationMinutes));
+    await post(api, '/api/meeting', { action: 'stop', room: 'chat' });
+
+    const chosenDurPayload = JSON.parse(JSON.stringify(payload));
+    chosenDurPayload.store.meetings.chat = Object.assign({}, chosenDurPayload.store.meetings.chat, {
+      active: false, durationMinutes: 10, durationChosen: true
+    });
+    r = await post(api, '/api/backup/restore', chosenDurPayload);
+    ok(r.status === 200 && r.json.restored === true, '직접 고른 10분이 든 백업도 복구됨');
+    r = await api('/api/state');
+    ok(r.json.meeting.durationMinutes === 10, '사용자가 직접 고른 10분은 30분으로 바꾸지 않음',
+      String(r.json.meeting.durationMinutes));
+
     // 재시작해도 유지
     const code = await stopServer(ctx.child);
     ok(code === 0, '서버가 깔끔하게 종료됨');
@@ -467,6 +501,10 @@ async function legacySuite() {
     ok(r.json.roomList.length === 2 && r.json.roomList.every((x) => x.builtin), '기본 방 2개가 자동으로 채워짐');
     ok(r.json.meeting.active === true && r.json.meeting.nextAgentId === 'pickle', '예전 회의 상태가 chat 방 회의로 이어짐');
     ok(r.json.meetingsByRoom.directive.active === false, '지시 방에는 빈 회의 상태가 생김');
+    ok(r.json.meetingsByRoom.directive.durationMinutes === 30, '새로 생긴 회의의 제한 시간은 기본 30분',
+      String(r.json.meetingsByRoom.directive.durationMinutes));
+    ok(r.json.meetingsByRoom.chat.durationMinutes === 10, '예전에 진행 중이던 10분 회의는 시간이 그대로',
+      String(r.json.meetingsByRoom.chat.durationMinutes));
     ok(r.json.office.userNickname === '사용자', '호칭 기본값이 채워짐');
 
     r = await post(api, '/api/messages', { room: 'chat', sender: 'pickle', text: '이어서 발언합니다.', isAgent: true });

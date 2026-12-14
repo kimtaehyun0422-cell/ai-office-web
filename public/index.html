@@ -135,7 +135,7 @@
         <div class="meeting-bar" id="chatMeetingBar">
           <div class="meeting-main">
             <span class="meeting-state" id="chatMeetingState">회의 대기 중</span>
-            <span class="meeting-progress" id="chatMeetingProgress">최대 5턴</span>
+            <span class="meeting-progress" id="chatMeetingProgress">최대 5턴 · 30분</span>
           </div>
           <div class="meeting-next" id="chatMeetingNext">회의를 시작하면 에이전트들이 순서대로 발언해요.</div>
           <div class="meeting-controls">
@@ -145,6 +145,14 @@
                 <option value="10">10턴</option>
                 <option value="15">15턴</option>
                 <option value="20">20턴</option>
+              </select>
+            </label>
+            <label class="turn-select">시간
+              <select id="chatDuration" aria-label="회의 제한 시간">
+                <option value="10">10분</option>
+                <option value="20">20분</option>
+                <option value="30" selected>30분</option>
+                <option value="60">60분</option>
               </select>
             </label>
             <button class="primary-btn" id="chatMeetingToggle" type="button">회의 시작</button>
@@ -210,7 +218,7 @@
         <div class="meeting-bar" id="topicMeetingBar">
           <div class="meeting-main">
             <span class="meeting-state" id="topicMeetingState">회의 대기 중</span>
-            <span class="meeting-progress" id="topicMeetingProgress">최대 5턴</span>
+            <span class="meeting-progress" id="topicMeetingProgress">최대 5턴 · 30분</span>
           </div>
           <div class="meeting-next" id="topicMeetingNext">회의를 시작하면 에이전트들이 순서대로 발언해요.</div>
           <div class="meeting-controls">
@@ -220,6 +228,14 @@
                 <option value="10">10턴</option>
                 <option value="15">15턴</option>
                 <option value="20">20턴</option>
+              </select>
+            </label>
+            <label class="turn-select">시간
+              <select id="topicDuration" aria-label="회의 제한 시간">
+                <option value="10">10분</option>
+                <option value="20">20분</option>
+                <option value="30" selected>30분</option>
+                <option value="60">60분</option>
               </select>
             </label>
             <button class="primary-btn" id="topicMeetingToggle" type="button">회의 시작</button>
@@ -368,6 +384,6 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="/mentions.js?v=10"></script>
-  <script src="/app.js?v=13"></script>
+  <script src="/app.js?v=14"></script>
 </body>
 </html>
