@@ -393,6 +393,16 @@ async function backupSuite() {
     r = await post(api, '/api/backup/restore', { hello: 'world' });
     ok(r.status === 400 && r.json.error.code === 'INVALID_BACKUP', '백업이 아닌 JSON 은 400');
 
+    // 예전 기본 순서(직원 목록 순서 그대로)로 저장된 백업을 복구하면 새 기본 순서로 맞춰짐
+    const legacyPayload = JSON.parse(JSON.stringify(payload));
+    legacyPayload.store.meetings.chat.order = ['muse', 'pickle'];
+    r = await post(api, '/api/backup/restore', legacyPayload);
+    ok(r.status === 200 && r.json.restored === true, '예전 기본 순서가 든 백업도 복구됨');
+    r = await api('/api/state');
+    ok(JSON.stringify(r.json.meeting.order) === JSON.stringify(['pickle', 'muse']),
+      '예전 기본 순서는 새 기본 순서(제미나이→피클AI→메타 뮤즈→엔비디아→엑사원)로 바뀜',
+      JSON.stringify(r.json.meeting.order));
+
     // 재시작해도 유지
     const code = await stopServer(ctx.child);
     ok(code === 0, '서버가 깔끔하게 종료됨');

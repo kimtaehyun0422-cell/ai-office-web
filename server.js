@@ -114,6 +114,24 @@ const MAX_MENTIONS = 10;
 const DEFAULT_HEARTBEAT = 25;
 const DEFAULT_DURATION_MIN = 10;
 
+// 회의 기본 발언 순서 (사용자가 정한 순서): 제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원
+// 여기 없는 직원(사용자가 직접 추가한 에이전트)은 뒤에 붙습니다.
+const DEFAULT_MEETING_ORDER = ['gemini', 'pickle', 'muse', 'nvidia', 'exaone'];
+
+function sameIdList(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+// 지금 있는 직원만 남겨 회의 기본 순서를 만듭니다. (숨긴 직원은 부르는 쪽에서 걸러 씁니다)
+function defaultMeetingOrder(agents) {
+  const ids = (Array.isArray(agents) ? agents : []).map((a) => a.id);
+  const order = DEFAULT_MEETING_ORDER.filter((id) => ids.indexOf(id) >= 0);
+  for (const id of ids) if (order.indexOf(id) < 0) order.push(id);
+  return order;
+}
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -226,7 +244,9 @@ function normalizeMeeting(src, agents) {
   mt.durationMinutes = clampInt(mt.durationMinutes, 1, 240, DEFAULT_DURATION_MIN);
   mt.order = Array.isArray(mt.order) ? mt.order.filter((id) => ids.indexOf(id) >= 0) : [];
   mt.order = Array.from(new Set(mt.order));
-  if (!mt.order.length) mt.order = ids.slice();
+  // 비어 있거나 예전 기본값(직원 목록 순서 그대로)으로 저장돼 있으면 새 기본 순서를 씁니다.
+  // 진행 중인 회의는 차례가 엇갈리지 않도록 그대로 둡니다.
+  if (!mt.order.length || (!mt.active && sameIdList(mt.order, ids))) mt.order = defaultMeetingOrder(agents);
   mt.nextAgentId = mt.nextAgentId && ids.indexOf(mt.nextAgentId) >= 0 ? mt.nextAgentId : null;
   if (mt.active && !mt.nextAgentId) mt.nextAgentId = mt.order[mt.turnCount % mt.order.length] || null;
   if (!mt.active) mt.nextAgentId = null;
@@ -289,7 +309,7 @@ function defaultStore() {
     id: r.id, name: r.name, emoji: r.emoji, type: r.type, builtin: true,
     createdAt, assignments: {}
   }));
-  const order = agents.map((a) => a.id);
+  const order = defaultMeetingOrder(agents);
   const meetings = {};
   for (const r of roomList) meetings[r.id] = Object.assign(emptyMeeting(), { order: order.slice() });
 
@@ -539,7 +559,11 @@ function ensureAutoAgent(autoOrId) {
   for (const roomId of allRoomIds()) {
     const mt = meetingFor(roomId);
     if (mt.order.indexOf(agent.id) < 0) {
+      // 기본 순서대로 돌던 방이면 새 직원까지 넣어 기본 순서로 다시 맞추고,
+      // 손으로 정해 둔 순서라면 뒤에 붙입니다.
+      const wasDefault = sameIdList(mt.order, defaultMeetingOrder(store.agents.filter((a) => a.id !== agent.id)));
       mt.order.push(agent.id);
+      if (wasDefault) mt.order = defaultMeetingOrder(store.agents);
       if (mt.active && !mt.nextAgentId) mt.nextAgentId = mt.order[mt.turnCount % mt.order.length];
       changed = true;
     }
@@ -1093,15 +1117,15 @@ function meetingFor(roomId) {
   if (!store.meetings || typeof store.meetings !== 'object') store.meetings = {};
   let mt = store.meetings[id];
   if (!mt || typeof mt !== 'object') {
-    mt = Object.assign(emptyMeeting(), { order: store.agents.map((a) => a.id) });
+    mt = Object.assign(emptyMeeting(), { order: defaultMeetingOrder(store.agents) });
     store.meetings[id] = mt;
   }
   mt.maxTurns = clampInt(mt.maxTurns, 1, 30, 5);
   mt.turnCount = clampInt(mt.turnCount, 0, 9999, 0);
   mt.durationMinutes = clampInt(mt.durationMinutes, 1, 240, DEFAULT_DURATION_MIN);
-  if (!Array.isArray(mt.order) || mt.order.length === 0) mt.order = store.agents.map((a) => a.id);
+  if (!Array.isArray(mt.order) || mt.order.length === 0) mt.order = defaultMeetingOrder(store.agents);
   mt.order = mt.order.filter((aid) => store.agents.some((a) => a.id === aid));
-  if (mt.order.length === 0) mt.order = store.agents.map((a) => a.id);
+  if (mt.order.length === 0) mt.order = defaultMeetingOrder(store.agents);
   if (mt.active && !mt.nextAgentId) mt.nextAgentId = mt.order[mt.turnCount % mt.order.length] || null;
   if (!mt.active) mt.nextAgentId = null;
   // 기존 외부 봇·스크립트 호환: 최상위 store.meeting 은 chat 방 회의를 가리킵니다.
@@ -2208,7 +2232,7 @@ function deleteAgent(req, res, url) {
   for (const roomId of allRoomIds()) {
     const mt = meetingFor(roomId);
     mt.order = mt.order.filter((id) => id !== agent.id);
-    if (mt.order.length === 0) mt.order = store.agents.map((a) => a.id);
+    if (mt.order.length === 0) mt.order = defaultMeetingOrder(store.agents);
     if (mt.active && mt.nextAgentId === agent.id) {
       mt.nextAgentId = mt.order[mt.turnCount % mt.order.length] || null;
     }
@@ -2239,8 +2263,8 @@ async function postMeeting(req, res) {
     const maxTurns = clampInt(body.maxTurns, 1, 30, mt.maxTurns || 5);
     const durationMinutes = clampInt(body.durationMinutes, 1, 240, mt.durationMinutes || DEFAULT_DURATION_MIN);
     let order = Array.isArray(body.order) ? body.order.map((x) => findAgent(x)).filter(Boolean).map((a) => a.id) : null;
-    // order 를 비우면 지금 참여 중인(숨기지 않은) 직원 순서로 회의합니다.
-    order = order && order.length >= 2 ? order : visibleAgents().map((a) => a.id);
+    // order 를 비우면 기본 발언 순서(제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원)로 회의합니다.
+    order = order && order.length >= 2 ? order : defaultMeetingOrder(visibleAgents());
     order = Array.from(new Set(order));
     if (order.length < 2) {
       return fail(res, 400, 'NOT_ENOUGH_AGENTS', '회의에는 에이전트가 2명 이상 필요합니다.');
@@ -2318,7 +2342,7 @@ async function postRoom(req, res) {
     assignments: {}
   };
   store.roomList.push(rec);
-  store.meetings[id] = normalizeMeeting({ order: visibleAgents().map((a) => a.id) }, store.agents);
+  store.meetings[id] = normalizeMeeting({ order: defaultMeetingOrder(visibleAgents()) }, store.agents);
   saveStore(store);
   console.log('[AI 오피스] 새 작업방: ' + rec.name + ' (' + id + ')');
   return sendJson(res, 200, { ok: true, room: roomView(rec, nowMs()), maxRooms: MAX_ROOMS });
@@ -2699,6 +2723,7 @@ function guideMarkdown(req, url) {
     '',
     '### POST /api/meeting',
     '본문: `{ "action": "start", "maxTurns": 5, "order": ["muse", "pickle"] }` 또는 `{ "action": "stop" }`.',
+    '`order` 를 빼면 기본 발언 순서 **제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원** 중 지금 있는 직원 순서로 회의합니다.',
     '회의는 정해진 턴 수를 채우거나 시간이 지나면 자동 종료됩니다.',
     '',
     '## 5. 멘션(@) 사용법',

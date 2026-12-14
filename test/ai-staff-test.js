@@ -304,7 +304,9 @@ async function integrationSuite() {
     ok(exaone && exaone.online === true && exaone.status === '연결됨', '엑사원이 연결됨으로 보임');
     ok(st.office.exaone.enabled === true && st.office.exaone.model === 'k-exaone_v2.5', 'office.exaone 상태');
     ok(st.office.nvidia.enabled === true && st.office.nvidia.model === 'nvidia/nemotron-3.5-bolt-e4b', 'office.nvidia 상태');
-    ok(st.meeting.order.indexOf('exaone') >= 0 && st.meeting.order.indexOf('nvidia') >= 0, '회의 순서에 두 직원이 들어감');
+    ok(JSON.stringify(st.meeting.order) === JSON.stringify(['pickle', 'muse', 'nvidia', 'exaone']),
+      '회의 기본 순서는 제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원 (없는 제미나이는 빠짐)',
+      JSON.stringify(st.meeting.order));
 
     /* ---- @엑사원 ---- */
     r = await post(api, '/api/messages', { room: 'directive', sender: 'user', target: 'muse', text: '@엑사원 이 보고서 다듬어 줘', isAgent: false });

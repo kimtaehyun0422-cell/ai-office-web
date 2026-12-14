@@ -85,6 +85,9 @@ async function mainSuite() {
     ok(r.json && Array.isArray(r.json.agents) && r.json.agents.length === 2, '기본 에이전트 2명이 있음');
     ok(r.json && r.json.meeting && r.json.meeting.active === false, '회의가 처음에는 비활성 상태');
     ok(r.json && r.json.rooms && typeof r.json.rooms.directive.lastId === 'number', 'rooms 에 마지막 메시지 id 가 있음');
+    ok(JSON.stringify(r.json.meeting.order) === JSON.stringify(['pickle', 'muse']),
+      '기본 회의 순서는 정해진 순서(제미나이→피클AI→메타 뮤즈→엔비디아→엑사원)에서 지금 있는 직원만 남김',
+      JSON.stringify(r.json.meeting.order));
 
     r = await api('/api/messages', {
       method: 'POST',
@@ -197,6 +200,21 @@ async function mainSuite() {
       body: JSON.stringify({ action: 'stop' })
     });
     ok(r.status === 200 && r.json.meeting.active === false, '20턴 회의도 중간에 멈출 수 있음');
+
+    // 기본 발언 순서: 제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원 (없는 직원은 빠짐)
+    r = await api('/api/meeting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'start', maxTurns: 4 })
+    });
+    ok(r.status === 200 && JSON.stringify(r.json.meeting.order) === JSON.stringify(['pickle', 'muse'])
+      && r.json.meeting.nextAgentId === 'pickle', '순서를 안 보내면 기본 순서로 회의가 시작됨', JSON.stringify(r.json.meeting.order));
+    r = await api('/api/meeting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'stop' })
+    });
+    ok(r.status === 200 && r.json.meeting.active === false, '기본 순서 회의도 종료됨');
 
     r = await api('/api/state');
     ok(r.status === 200 && r.json.counts.directive === 2 && r.json.counts.chat >= 6, 'GET /api/state 에 메시지 수가 반영됨');

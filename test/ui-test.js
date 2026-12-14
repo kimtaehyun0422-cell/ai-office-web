@@ -130,7 +130,7 @@ function staticSuite() {
   ok(/renderMeetingBar\(room\);/.test(app), '턴 선택 change 이벤트가 회의 바를 다시 그림');
 
   ok(/styles\.css\?v=10/.test(html), 'styles.css 캐시 버스터 v=10');
-  ok(/app\.js\?v=12/.test(html), 'app.js 캐시 버스터 v=12');
+  ok(/app\.js\?v=13/.test(html), 'app.js 캐시 버스터 v=13');
   ok(/mentions\.js\?v=10/.test(html), 'mentions.js 캐시 버스터 v=10');
   ok(/viewport/.test(html) && /width=device-width/.test(html), '모바일 viewport 설정');
   ok(/board-body/.test(html) && /aria-expanded/.test(html), '분담판이 접이식(aria-expanded)으로 만들어짐');
@@ -347,7 +347,7 @@ async function domSuite(base) {
     await waitForServer(ctx.base, ctx.child, ctx.logs);
     let r = await fetch(ctx.base + '/');
     const html = await r.text();
-    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=12'), '서버가 새 화면을 내려줌');
+    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=13'), '서버가 새 화면을 내려줌');
     await domSuite(ctx.base);
   } catch (err) {
     failed += 1;

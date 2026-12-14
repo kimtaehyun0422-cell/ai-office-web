@@ -294,7 +294,9 @@ async function integrationSuite() {
     ok(gemini && gemini.online === true && gemini.status === '연결됨', '화면에서 연결됨(online) 으로 보임');
     ok(state.office && state.office.gemini && state.office.gemini.enabled === true
       && state.office.gemini.model === MODEL, '/api/state 에 gemini 활성 상태가 노출됨');
-    ok(state.meeting && state.meeting.order.includes('gemini'), '회의 순서에 gemini 가 들어감');
+    ok(JSON.stringify(state.meeting && state.meeting.order) === JSON.stringify(['gemini', 'pickle', 'muse']),
+      '회의 기본 순서는 제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원 (없는 직원은 빠짐)',
+      JSON.stringify(state.meeting && state.meeting.order));
 
     /* ---- 1) target=gemini 지시 ---- */
     r = await post(api, { room: 'directive', sender: 'user', target: 'gemini', text: '오늘 할 일을 세 가지만 정리해 줘', isAgent: false });

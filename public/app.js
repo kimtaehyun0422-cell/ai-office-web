@@ -1614,9 +1614,10 @@ async function toggleMeeting(room) {
       const maxTurns = snapTurns((u.maxTurns && Number(u.maxTurns.value)) || 5);
       S.turnChoice[room] = maxTurns;
       if (u.maxTurns) u.maxTurns.dataset.touched = '1';
+      // 순서는 서버 기본값(제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원)을 그대로 씁니다.
       await api('/api/meeting', {
         method: 'POST',
-        body: JSON.stringify({ action: 'start', room, maxTurns, order: visibleAgents().map((a) => a.id) })
+        body: JSON.stringify({ action: 'start', room, maxTurns })
       });
       toast('회의를 시작했어요. 에이전트들이 순서대로 발언해요.');
     }
