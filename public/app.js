@@ -665,12 +665,12 @@ function ensureSelected() {
 }
 
 function ensureRoom() {
-  if (S.room && (roomById(S.room) || S.room === MINUTES_ROOM)) return;
   const wanted = new URLSearchParams(window.location.search).get('room');
   if (wanted && (roomById(wanted) || wanted === MINUTES_ROOM)) {
     S.room = wanted;
     return;
   }
+  if (S.room && (roomById(S.room) || S.room === MINUTES_ROOM)) return;
   const saved = localStorage.getItem(STORAGE.room) || localStorage.getItem(STORAGE.tab);
   if (saved === MINUTES_ROOM) S.room = MINUTES_ROOM;
   else S.room = roomById(saved) ? saved : 'directive';
@@ -1943,9 +1943,11 @@ function setRoom(roomId, silent) {
   }
 
   try {
-    const url = new URL(window.location.href);
-    url.searchParams.set('room', roomId);
-    window.history.replaceState(null, '', url.toString());
+    if (!silent) {
+      const url = new URL(window.location.href);
+      url.searchParams.set('room', roomId);
+      window.history.replaceState(null, '', url.toString());
+    }
   } catch (_) { /* ignore */ }
 
   if (!silent) {
@@ -2744,9 +2746,13 @@ function init() {
     localStorage.setItem(STORAGE.board, '0');
   }
 
+  // 주소에 ?room=minutes 나 ?room=r_xxxx 가 있으면 그대로 그 화면으로 엽니다.
+  const wantedRoom = new URLSearchParams(window.location.search).get('room');
+  if (wantedRoom === MINUTES_ROOM) S.room = MINUTES_ROOM;
   setRoom(S.room || 'directive', true);
   loadState().then(() => {
     ensureRoom();
+    setRoom(S.room || 'directive', true);
     renderRoomTabs();
     renderChrome();
     renderAgentStrips();
