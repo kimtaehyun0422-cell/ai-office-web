@@ -155,8 +155,8 @@ function staticSuite() {
   ok(/DEFAULT_DURATION = 30/.test(app), 'app.js 회의 제한 시간 기본값이 30분');
   ok(/durationMinutes/.test(app), '회의 시작 요청이 durationMinutes 를 보냄');
 
-  ok(/styles\.css\?v=16/.test(html), 'styles.css 캐시 버스터 v=16');
-  ok(/app\.js\?v=16/.test(html), 'app.js 캐시 버스터 v=16');
+  ok(/styles\.css\?v=17/.test(html), 'styles.css 캐시 버스터 v=17');
+  ok(/app\.js\?v=17/.test(html), 'app.js 캐시 버스터 v=17');
   ok(/mentions\.js\?v=14/.test(html), 'mentions.js 캐시 버스터 v=14');
   ok(/viewport/.test(html) && /width=device-width/.test(html), '모바일 viewport 설정');
   ok(/board-body/.test(html) && /aria-expanded/.test(html), '분담판이 접이식(aria-expanded)으로 만들어짐');
@@ -457,7 +457,7 @@ async function domSuite(base) {
     await waitForServer(ctx.base, ctx.child, ctx.logs);
     let r = await fetch(ctx.base + '/');
     const html = await r.text();
-    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=16'), '서버가 새 화면을 내려줌');
+    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=17'), '서버가 새 화면을 내려줌');
     await domSuite(ctx.base);
   } catch (err) {
     failed += 1;

@@ -2726,3 +2726,9 @@ body {
   margin-left: 0;
 }
 .meeting-controls .primary-btn { margin-left: auto; }
+
+/* --- 호출 버튼 글자색을 직원 색에 맞춤 --- */
+.mention-chip b { color: inherit; }
+.mention-chip .mention-full { font-weight: 600; opacity: 0.8; margin-left: 2px; }
+.mention-chip.all .mention-full { opacity: 0.85; }
+@media (max-width: 760px) { .mention-chip .mention-full { display: none; } }

@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#ffffff">
   <title>AI 오피스</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=16">
+  <link rel="stylesheet" href="/styles.css?v=17">
 </head>
 <body>
   <div class="app">
@@ -100,7 +100,7 @@
             </button>
             <input type="file" id="directiveFile" class="attach-input" multiple tabindex="-1" aria-hidden="true">
             <textarea id="directiveInput" rows="1" maxlength="4000" placeholder="에이전트에게 지시할 내용을 입력하세요" aria-label="지시 내용"></textarea>
-            <button type="submit" class="send-btn" id="directiveSend" disabled>전송</button>
+            <button type="submit" class="send-btn" id="directiveSend" disabled>지시</button>
           </div>
           <div class="composer-foot">
             <span class="counter"><b id="directiveCount">0</b> / 4000</span>
@@ -191,7 +191,7 @@
             </button>
             <input type="file" id="chatFile" class="attach-input" multiple tabindex="-1" aria-hidden="true">
             <textarea id="chatInput" rows="1" maxlength="4000" placeholder="회의방에 진행자로 한마디 남기기" aria-label="회의방 메시지"></textarea>
-            <button type="submit" class="send-btn" id="chatSend" disabled>전송</button>
+            <button type="submit" class="send-btn" id="chatSend" disabled>보내기</button>
           </div>
           <div class="composer-foot">
             <span class="counter"><b id="chatCount">0</b> / 4000</span>
@@ -282,7 +282,7 @@
             </button>
             <input type="file" id="topicFile" class="attach-input" multiple tabindex="-1" aria-hidden="true">
             <textarea id="topicInput" rows="1" maxlength="4000" placeholder="이 작업방에 남길 말을 입력하세요" aria-label="작업방 메시지"></textarea>
-            <button type="submit" class="send-btn" id="topicSend" disabled>전송</button>
+            <button type="submit" class="send-btn" id="topicSend" disabled>보내기</button>
           </div>
           <div class="composer-foot">
             <span class="counter"><b id="topicCount">0</b> / 4000</span>
@@ -437,6 +437,6 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="/mentions.js?v=14"></script>
-  <script src="/app.js?v=16"></script>
+  <script src="/app.js?v=17"></script>
 </body>
 </html>

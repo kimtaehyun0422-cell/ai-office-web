@@ -1407,6 +1407,11 @@ function renderMentionBars() {
       emoji.setAttribute('aria-hidden', 'true');
       const label = document.createElement('b');
       label.textContent = item.label;
+      if (!item.all) label.style.color = item.color;
+      // @all 은 '전체 호출'을 함께 써서 한눈에 알아보게 합니다. (좁은 화면에서는 @all 만)
+      const full = document.createElement('span');
+      full.className = 'mention-full';
+      full.textContent = item.all ? '전체 호출' : '';
       // 부를 수 있는 직원이 지금 연결돼 있는지 점으로 보여 줍니다. (초록=연결, 회색=대기)
       const dot = document.createElement('i');
       dot.className = 'mention-dot';
@@ -1418,6 +1423,7 @@ function renderMentionBars() {
         ? '연결된 직원 ' + visibleAgents().filter((a) => a.online).length + '명'
         : (online ? '연결됨' : '오프라인');
       btn.append(emoji, dot, label);
+      if (item.all) btn.appendChild(full);
       btn.addEventListener('mousedown', (e) => e.preventDefault());
       btn.addEventListener('click', () => insertMentionAtCaret(kind, item));
       bar.appendChild(btn);
@@ -1717,7 +1723,7 @@ async function sendMessage(room) {
     toast(err.message);
   } finally {
     S.sending = false;
-    sendEl.textContent = '전송';
+    sendEl.textContent = kind === 'directive' ? '지시' : '보내기';
     if (u.form) u.form.classList.remove('sending');
     if (u.update) u.update();
   }
