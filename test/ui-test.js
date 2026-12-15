@@ -155,7 +155,7 @@ function staticSuite() {
   ok(/DEFAULT_DURATION = 30/.test(app), 'app.js 회의 제한 시간 기본값이 30분');
   ok(/durationMinutes/.test(app), '회의 시작 요청이 durationMinutes 를 보냄');
 
-  ok(/styles\.css\?v=15/.test(html), 'styles.css 캐시 버스터 v=15');
+  ok(/styles\.css\?v=16/.test(html), 'styles.css 캐시 버스터 v=16');
   ok(/app\.js\?v=15/.test(html), 'app.js 캐시 버스터 v=15');
   ok(/mentions\.js\?v=14/.test(html), 'mentions.js 캐시 버스터 v=14');
   ok(/viewport/.test(html) && /width=device-width/.test(html), '모바일 viewport 설정');

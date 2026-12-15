@@ -2699,3 +2699,30 @@ body {
   .agenda-input { margin-bottom: 7px; }
   .minutes { padding: 14px 16px 18px; }
 }
+
+/* --- 회의 시작 영역 배치 보정: 머리줄은 한 줄, 설정은 그 아래 블록 --- */
+.meeting-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+.meeting-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  width: 100%;
+  min-width: 0;
+}
+.meeting-main .meeting-progress { margin-left: auto; }
+.meeting-body { width: 100%; }
+.meeting-body .agenda-input { display: block; width: 100%; }
+.meeting-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: 0;
+}
+.meeting-controls .primary-btn { margin-left: auto; }
