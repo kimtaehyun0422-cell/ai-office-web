@@ -305,8 +305,8 @@ async function integrationSuite() {
     ok(exaone && exaone.online === true && exaone.status === '연결됨', '엑사원이 연결됨으로 보임');
     ok(st.office.exaone.enabled === true && st.office.exaone.model === 'k-exaone_v2.5', 'office.exaone 상태');
     ok(st.office.nvidia.enabled === true && st.office.nvidia.model === 'nvidia/nemotron-3-ultra-550b-a55b', 'office.nvidia 상태');
-    ok(JSON.stringify(st.meeting.order) === JSON.stringify(['pickle', 'muse', 'nvidia', 'exaone']),
-      '회의 기본 순서는 제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원 (없는 제미나이는 빠짐)',
+    ok(JSON.stringify(st.meeting.order) === JSON.stringify(['pickle', 'nvidia', 'exaone', 'muse']),
+      '회의 기본 순서는 제미나이 → 그록 → 피클AI → 엔비디아 → 엑사원 (없는 직원은 빠지고, 뮤즈는 맨 뒤)',
       JSON.stringify(st.meeting.order));
 
     /* ---- @엑사원 ---- */

@@ -271,8 +271,8 @@ async function integrationSuite() {
     ok(groq && groq.name === '그록' && groq.role === 'Groq', '그록 이름/역할');
     ok(groq && groq.online === true && groq.status === '연결됨', '그록이 연결됨으로 보임');
     ok(st.office.groq.enabled === true && st.office.groq.model === 'openai/gpt-oss-120b', 'office.groq 상태');
-    ok(JSON.stringify(st.meeting.order) === JSON.stringify(['pickle', 'muse', 'groq']),
-      '회의 기본 순서 맨 뒤에 그록', JSON.stringify(st.meeting.order));
+    ok(JSON.stringify(st.meeting.order) === JSON.stringify(['groq', 'pickle', 'muse']),
+      '회의 기본 순서는 그록 → 피클AI → 메타 뮤즈', JSON.stringify(st.meeting.order));
 
     /* ---- @그록 ---- */
     r = await post(api, '/api/messages', { room: 'directive', sender: 'user', target: 'muse', text: '@그록 공지 문구 초안 부탁해', isAgent: false });
@@ -409,8 +409,8 @@ async function orderSuite() {
     const r = await api('/api/state');
     const ids = (r.json.agents || []).map((a) => a.id);
     ok(ids.length === 5 && ids.indexOf('groq') >= 0, '다섯 명(피클AI·메타 뮤즈·엑사원·엔비디아·그록)이 등록됨', ids.join(','));
-    ok(JSON.stringify(r.json.meeting.order) === JSON.stringify(['pickle', 'muse', 'nvidia', 'exaone', 'groq']),
-      '기존 순서(피클AI → 메타 뮤즈 → 엔비디아 → 엑사원)는 그대로, 그록만 맨 뒤',
+    ok(JSON.stringify(r.json.meeting.order) === JSON.stringify(['groq', 'pickle', 'nvidia', 'exaone', 'muse']),
+      '새 기본 순서(그록 → 피클AI → 엔비디아 → 엑사원)로 나오고 뮤즈는 맨 뒤',
       JSON.stringify(r.json.meeting.order));
     ok(Nvidia.DEFAULT_MODEL === 'nvidia/nemotron-3-ultra-550b-a55b' && Exaone.DEFAULT_MODEL === 'k-exaone_v2.5',
       '다른 직원의 기본 모델은 건드리지 않음');
