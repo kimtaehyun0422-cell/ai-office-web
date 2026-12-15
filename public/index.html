@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#ffffff">
   <title>AI 오피스</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=10">
+  <link rel="stylesheet" href="/styles.css?v=15">
 </head>
 <body>
   <div class="app">
@@ -35,14 +35,17 @@
 
     <nav class="tabs" role="tablist" aria-label="AI 오피스 방">
       <button class="tab active" id="tab-directive" type="button" role="tab" aria-selected="true" aria-controls="panel-directive" data-room="directive">
-        <span class="tab-emoji" aria-hidden="true">🗂</span> 비서실 지시
+        <span class="tab-emoji" aria-hidden="true">🗂</span> 비서실 지시방
       </button>
       <button class="tab" id="tab-chat" type="button" role="tab" aria-selected="false" aria-controls="panel-chat" data-room="chat">
         <span class="tab-emoji" aria-hidden="true">💬</span> 에이전트 채팅방
       </button>
+      <button class="tab tab-minutes" id="tab-minutes" type="button" role="tab" aria-selected="false" aria-controls="panel-minutes" data-room="minutes">
+        <span class="tab-emoji" aria-hidden="true">📚</span> 회의록
+      </button>
       <span class="tab-extra" id="roomTabsExtra"></span>
       <button class="tab new-room" id="newRoomBtn" type="button" title="주제별 작업방 만들기">
-        <span aria-hidden="true">＋</span><span class="new-room-label"> 새 작업방</span>
+        <span aria-hidden="true">＋</span><span class="new-room-label"> 새 방</span>
       </button>
     </nav>
 
@@ -55,6 +58,10 @@
             <p id="directiveSub">지시를 보내면 에이전트가 확인하고 답변해요.</p>
           </div>
           <div class="room-head-right">
+            <label class="target-pick" title="지시할 직원 고르기">
+              <span>지시 대상</span>
+              <select id="directiveTarget" aria-label="지시 대상 직원"></select>
+            </label>
             <button class="link-btn small" id="directiveLink" type="button" title="이 방으로 바로 오는 링크 복사">🔗 방 링크</button>
             <span class="seen-badge" id="directiveSeen"><i></i> 마지막 확인 --:--:--</span>
           </div>
@@ -78,7 +85,6 @@
 
         <div class="chat" id="directiveChat" aria-live="polite"></div>
 
-        <div class="agent-strip" id="directiveAgents" role="group" aria-label="지시할 에이전트 선택"></div>
         <div class="hints">
           <p id="directiveHint">에이전트가 주기적으로 새 지시를 확인하고 답변해요.</p>
           <p id="directiveMeetingHint">여러 에이전트가 번갈아 회의를 하려면 ‘에이전트 채팅방’ 탭을 열어 보세요.</p>
@@ -132,36 +138,44 @@
           </div>
         </section>
 
-        <div class="meeting-bar" id="chatMeetingBar">
+        <section class="meeting-bar" id="chatMeetingBar" aria-label="회의 시작">
           <div class="meeting-main">
             <span class="meeting-state" id="chatMeetingState">회의 대기 중</span>
-            <span class="meeting-progress" id="chatMeetingProgress">최대 5턴 · 30분</span>
+            <span class="meeting-progress" id="chatMeetingProgress">최대 5회 · 30분</span>
+            <button class="meeting-fold" id="chatMeetingFold" type="button" aria-expanded="true" aria-controls="chatMeetingBody">접기</button>
           </div>
-          <div class="meeting-next" id="chatMeetingNext">회의를 시작하면 에이전트들이 순서대로 발언해요.</div>
-          <div class="meeting-controls">
-            <label class="turn-select">최대 턴
-              <select id="chatMaxTurns" aria-label="회의 최대 턴 수">
-                <option value="5" selected>5턴</option>
-                <option value="10">10턴</option>
-                <option value="15">15턴</option>
-                <option value="20">20턴</option>
-              </select>
-            </label>
-            <label class="turn-select">시간
-              <select id="chatDuration" aria-label="회의 제한 시간">
-                <option value="10">10분</option>
-                <option value="20">20분</option>
-                <option value="30" selected>30분</option>
-                <option value="60">60분</option>
-              </select>
-            </label>
-            <button class="primary-btn" id="chatMeetingToggle" type="button">회의 시작</button>
+          <div class="meeting-body" id="chatMeetingBody">
+            <input class="agenda-input" id="chatAgenda" maxlength="200" placeholder="회의 안건을 입력하세요 (예: 연말 행사 기획)" aria-label="회의 안건" autocomplete="off">
+            <div class="meeting-next" id="chatMeetingNext">회의를 시작하면 에이전트들이 순서대로 발언해요.</div>
+            <div class="meeting-controls">
+              <label class="turn-select">최대 발언 수
+                <span class="turn-pick-wrap">
+                  <button class="turn-pick" id="chatTurnPick" type="button" aria-haspopup="dialog" aria-controls="turnDialog"><span id="chatTurnLabel">5회 (1바퀴)</span><i aria-hidden="true">⌄</i></button>
+                  <select id="chatMaxTurns" class="turn-select-native" aria-label="회의 최대 발언 수" tabindex="-1" aria-hidden="true">
+                    <option value="5" selected>5회 (1바퀴)</option>
+                    <option value="10">10회 (2바퀴)</option>
+                    <option value="15">15회 (3바퀴)</option>
+                    <option value="20">20회 (4바퀴)</option>
+                    <option value="25">25회 (5바퀴)</option>
+                    <option value="30">30회 (6바퀴)</option>
+                  </select>
+                </span>
+              </label>
+              <label class="turn-select">시간
+                <select id="chatDuration" aria-label="회의 제한 시간">
+                  <option value="10">10분</option>
+                  <option value="20">20분</option>
+                  <option value="30" selected>30분</option>
+                  <option value="60">60분</option>
+                </select>
+              </label>
+              <button class="primary-btn" id="chatMeetingToggle" type="button">회의 시작</button>
+            </div>
           </div>
-        </div>
+        </section>
 
         <div class="chat" id="chatChat" aria-live="polite"></div>
 
-        <div class="agent-strip" id="chatAgents" role="group" aria-label="회의 참석 에이전트"></div>
         <div class="hints">
           <p id="chatHint">회의는 정해진 턴 수를 채우거나 시간이 지나면 자동으로 끝나요.</p>
           <p id="chatTurnHint">에이전트는 자기 차례에만 발언해요. 진행자로 한마디 남길 수도 있어요.</p>
@@ -215,36 +229,44 @@
           </div>
         </section>
 
-        <div class="meeting-bar" id="topicMeetingBar">
+        <section class="meeting-bar" id="topicMeetingBar" aria-label="회의 시작">
           <div class="meeting-main">
             <span class="meeting-state" id="topicMeetingState">회의 대기 중</span>
-            <span class="meeting-progress" id="topicMeetingProgress">최대 5턴 · 30분</span>
+            <span class="meeting-progress" id="topicMeetingProgress">최대 5회 · 30분</span>
+            <button class="meeting-fold" id="topicMeetingFold" type="button" aria-expanded="true" aria-controls="topicMeetingBody">접기</button>
           </div>
-          <div class="meeting-next" id="topicMeetingNext">회의를 시작하면 에이전트들이 순서대로 발언해요.</div>
-          <div class="meeting-controls">
-            <label class="turn-select">최대 턴
-              <select id="topicMaxTurns" aria-label="회의 최대 턴 수">
-                <option value="5" selected>5턴</option>
-                <option value="10">10턴</option>
-                <option value="15">15턴</option>
-                <option value="20">20턴</option>
-              </select>
-            </label>
-            <label class="turn-select">시간
-              <select id="topicDuration" aria-label="회의 제한 시간">
-                <option value="10">10분</option>
-                <option value="20">20분</option>
-                <option value="30" selected>30분</option>
-                <option value="60">60분</option>
-              </select>
-            </label>
-            <button class="primary-btn" id="topicMeetingToggle" type="button">회의 시작</button>
+          <div class="meeting-body" id="topicMeetingBody">
+            <input class="agenda-input" id="topicAgenda" maxlength="200" placeholder="회의 안건을 입력하세요 (예: 오키나와 일정 확정)" aria-label="회의 안건" autocomplete="off">
+            <div class="meeting-next" id="topicMeetingNext">회의를 시작하면 에이전트들이 순서대로 발언해요.</div>
+            <div class="meeting-controls">
+              <label class="turn-select">최대 발언 수
+                <span class="turn-pick-wrap">
+                  <button class="turn-pick" id="topicTurnPick" type="button" aria-haspopup="dialog" aria-controls="turnDialog"><span id="topicTurnLabel">5회 (1바퀴)</span><i aria-hidden="true">⌄</i></button>
+                  <select id="topicMaxTurns" class="turn-select-native" aria-label="회의 최대 발언 수" tabindex="-1" aria-hidden="true">
+                    <option value="5" selected>5회 (1바퀴)</option>
+                    <option value="10">10회 (2바퀴)</option>
+                    <option value="15">15회 (3바퀴)</option>
+                    <option value="20">20회 (4바퀴)</option>
+                    <option value="25">25회 (5바퀴)</option>
+                    <option value="30">30회 (6바퀴)</option>
+                  </select>
+                </span>
+              </label>
+              <label class="turn-select">시간
+                <select id="topicDuration" aria-label="회의 제한 시간">
+                  <option value="10">10분</option>
+                  <option value="20">20분</option>
+                  <option value="30" selected>30분</option>
+                  <option value="60">60분</option>
+                </select>
+              </label>
+              <button class="primary-btn" id="topicMeetingToggle" type="button">회의 시작</button>
+            </div>
           </div>
-        </div>
+        </section>
 
         <div class="chat" id="topicChat" aria-live="polite"></div>
 
-        <div class="agent-strip" id="topicAgents" role="group" aria-label="회의 참석 에이전트"></div>
         <div class="hints">
           <p id="topicHint">@이름 으로 부르면 그 직원이 답해요. 회의를 시작하면 순서대로 발언해요.</p>
           <p id="topicTurnHint">방 이름과 아이콘은 탭의 ⋯ 버튼에서 바꾸거나 지울 수 있어요.</p>
@@ -267,6 +289,21 @@
             <span class="composer-note">Enter 전송 · @ 로 부르기 · 사진은 Ctrl+V / 드래그</span>
           </div>
         </form>
+      </section>
+
+      <!-- 탭 4: 회의록 (진행·종료된 회의 기록) -->
+      <section class="panel" id="panel-minutes" role="tabpanel" aria-labelledby="tab-minutes" hidden>
+        <div class="room-head">
+          <div class="room-title">
+            <h2>회의록</h2>
+            <p id="minutesSub">진행·종료된 회의가 여기에 카드로 쌓여요.</p>
+          </div>
+          <div class="room-head-right">
+            <button class="link-btn small" id="minutesRefresh" type="button" title="회의록 새로고침">🔄 새로고침</button>
+            <span class="seen-badge" id="minutesCount"><i></i> 기록 --</span>
+          </div>
+        </div>
+        <div class="minutes" id="minutesList" aria-live="polite"></div>
       </section>
     </main>
   </div>
@@ -356,6 +393,22 @@
     </div>
   </dialog>
 
+  <!-- 회의 최대 발언 수 고르기 (라디오) -->
+  <dialog class="dialog turn-dialog" id="turnDialog" aria-labelledby="turnDialogTitle">
+    <div class="dialog-card">
+      <header class="dialog-head">
+        <div>
+          <h3 id="turnDialogTitle">최대 발언 수</h3>
+          <p>한 바퀴는 직원 수만큼 발언해요. (5명 기준 5회 = 1바퀴)</p>
+        </div>
+        <button class="icon-btn" type="button" id="turnDialogClose" aria-label="닫기">✕</button>
+      </header>
+      <div class="dialog-body">
+        <div class="turn-options" id="turnOptions" role="radiogroup" aria-label="최대 발언 수 선택"></div>
+      </div>
+    </div>
+  </dialog>
+
   <!-- 방 만들기 / 이름 바꾸기 / 지우기 -->
   <dialog class="dialog" id="roomDialog" aria-labelledby="roomDialogTitle">
     <form class="dialog-card" id="roomForm" autocomplete="off">
@@ -383,7 +436,7 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/mentions.js?v=10"></script>
-  <script src="/app.js?v=14"></script>
+  <script src="/mentions.js?v=14"></script>
+  <script src="/app.js?v=15"></script>
 </body>
 </html>

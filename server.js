@@ -90,6 +90,10 @@ const MAX_ROOM_NAME = 40;
 const MAX_NICKNAME = 20;
 const MAX_ASSIGN_ROLE = 60;
 const MAX_ASSIGN_NOTE = 200;
+// 회의 안건 길이와 회의록 보관량 (회의록 탭에서 지난 회의를 카드로 봅니다)
+const MAX_AGENDA = 200;
+const MAX_MEETING_LOG = 60;
+const MAX_MINUTES_ITEMS = 80;
 const DEFAULT_NICKNAME = '사용자';
 
 // 첨부 한도는 기본 30MB 입니다. 호스팅 메모리에 맞춰 바꾸고 싶으면
@@ -234,7 +238,7 @@ const BUILTIN_ROOMS = [
 function emptyMeeting() {
   return {
     active: false, maxTurns: 5, turnCount: 0,
-    order: [], nextAgentId: null,
+    order: [], nextAgentId: null, agenda: '',
     startedAt: null, endedAt: null, durationMinutes: DEFAULT_DURATION_MIN,
     // 사용자가 직접 고른 시간인지 (아니면 기본값 → 예전 기본값이면 30분으로 옮깁니다)
     durationChosen: false
@@ -248,6 +252,7 @@ function normalizeMeeting(src, agents) {
   mt.active = !!mt.active;
   mt.maxTurns = clampInt(mt.maxTurns, 1, 30, 5);
   mt.turnCount = clampInt(mt.turnCount, 0, 9999, 0);
+  mt.agenda = cleanAgenda(mt.agenda);
   mt.durationMinutes = clampInt(mt.durationMinutes, 1, 240, DEFAULT_DURATION_MIN);
   mt.durationChosen = !!mt.durationChosen;
   // 진행 중인 회의는 그대로 두고, 대기 중인 회의만 옛 기본값(10분)을 새 기본값(30분)으로 옮깁니다.
@@ -281,6 +286,14 @@ function cleanEmoji(raw, fallback) {
   const value = String(raw === undefined || raw === null ? '' : raw).trim();
   if (!value) return fallback || '🗂';
   return Array.from(value).slice(0, 4).join('');
+}
+
+function cleanAgenda(raw) {
+  return String(raw === undefined || raw === null ? '' : raw)
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_AGENDA);
 }
 
 function cleanNickname(raw) {
@@ -334,6 +347,7 @@ function defaultStore() {
     messages: [],
     roomList,
     meetings,
+    meetingLog: [],
     // 예전 프로그램·스크립트가 store.meeting 을 읽어도 되도록 chat 방 회의를 그대로 비춥니다.
     meeting: meetings.chat,
     seq: 0
@@ -459,6 +473,38 @@ function migrate(s) {
   s.meetings = meetings;
   // 기존 외부 봇·스크립트 호환: 최상위 meeting 은 chat 방 회의를 그대로 가리킵니다.
   s.meeting = s.meetings.chat;
+
+  /* ---- 회의록 (없으면 빈 목록) ---- */
+  const rawLog = Array.isArray(s.meetingLog) ? s.meetingLog : [];
+  s.meetingLog = rawLog
+    .filter((e) => e && typeof e === 'object' && e.room)
+    .map((e) => ({
+      id: String(e.id || ('mt_' + randomHex(4))).slice(0, 40),
+      room: String(e.room).slice(0, 40),
+      roomName: String(e.roomName || e.room || '').slice(0, 40),
+      agenda: cleanAgenda(e.agenda),
+      maxTurns: clampInt(e.maxTurns, 1, 30, 5),
+      durationMinutes: clampInt(e.durationMinutes, 1, 240, DEFAULT_DURATION_MIN),
+      orderNames: Array.isArray(e.orderNames) ? e.orderNames.map((n) => String(n).slice(0, 40)).slice(0, MAX_AGENTS) : [],
+      startedAt: e.startedAt || null,
+      endedAt: e.endedAt || null,
+      status: e.status === 'active' ? 'active' : 'ended',
+      turnCount: clampInt(e.turnCount, 0, 9999, 0),
+      reason: e.reason ? String(e.reason).slice(0, 200) : null,
+      minutes: (Array.isArray(e.minutes) ? e.minutes : [])
+        .filter((m) => m && typeof m === 'object')
+        .map((m) => ({
+          id: Number(m.id) || 0,
+          senderName: String(m.senderName || '').slice(0, 40),
+          sender: String(m.sender || ''),
+          isAgent: !!m.isAgent,
+          system: !!m.system,
+          text: String(m.text || '').slice(0, 1200),
+          createdAt: m.createdAt || null
+        }))
+        .slice(-MAX_MINUTES_ITEMS)
+    }))
+    .slice(-MAX_MEETING_LOG);
 
   return s;
 }
@@ -1157,6 +1203,7 @@ function meetingViewFor(roomId) {
     active: !!mt.active,
     maxTurns: mt.maxTurns,
     turnCount: mt.turnCount,
+    agenda: mt.agenda || '',
     remainingTurns: Math.max(0, mt.maxTurns - mt.turnCount),
     order: mt.order.slice(),
     orderNames: mt.order.map(agentName),
@@ -1253,6 +1300,113 @@ function pendingDirectives(agentId) {
   return store.messages.filter((m) => m.room === 'directive' && !m.isAgent && !m.system && !m.read && m.target === agentId);
 }
 
+/* ------------------------------ 회의록 ------------------------------ */
+/* 회의를 시작할 때마다 한 칸씩 남기고, 끝날 때 발언을 모아 둡니다.
+ * 회의록 탭이 이 기록을 카드로 보여 주기 때문에, 방을 지워도 지난 회의는 남습니다. */
+
+function meetingLogStore() {
+  if (!Array.isArray(store.meetingLog)) store.meetingLog = [];
+  return store.meetingLog;
+}
+
+function roomNameOf(roomId) {
+  const rec = roomRecord(roomId);
+  return rec ? rec.name : String(roomId || '');
+}
+
+function openMeetingLog(roomId, mt) {
+  const log = meetingLogStore();
+  const entry = {
+    id: 'mt_' + Date.now().toString(36) + randomHex(2),
+    room: String(roomId),
+    roomName: roomNameOf(roomId),
+    agenda: mt.agenda || '',
+    maxTurns: mt.maxTurns,
+    durationMinutes: mt.durationMinutes,
+    orderNames: mt.order.map(agentName),
+    startedAt: mt.startedAt || nowIso(),
+    endedAt: null,
+    status: 'active',
+    turnCount: 0,
+    reason: null,
+    minutes: []
+  };
+  log.push(entry);
+  while (log.length > MAX_MEETING_LOG) log.shift();
+  return entry;
+}
+
+function activeLogOf(roomId) {
+  const log = meetingLogStore();
+  for (let i = log.length - 1; i >= 0; i -= 1) {
+    const e = log[i];
+    if (e && e.room === roomId && e.status === 'active') return e;
+  }
+  return null;
+}
+
+function collectMinutes(roomId, fromIso, toIso) {
+  const from = Date.parse(fromIso || '');
+  const to = Date.parse(toIso || '');
+  const items = [];
+  for (const m of store.messages) {
+    if (m.room !== roomId) continue;
+    const t = Date.parse(m.createdAt || '');
+    if (Number.isFinite(from) && Number.isFinite(t) && t < from) continue;
+    if (Number.isFinite(to) && Number.isFinite(t) && t > to) continue;
+    items.push({
+      id: m.id,
+      senderName: m.senderName || agentName(m.sender) || '직원',
+      sender: m.sender,
+      isAgent: !!m.isAgent,
+      system: !!m.system,
+      text: String(m.text || '').slice(0, 1200),
+      createdAt: m.createdAt || null
+    });
+  }
+  return items.slice(-MAX_MINUTES_ITEMS);
+}
+
+function closeMeetingLog(roomId, mt, reason) {
+  const entry = activeLogOf(roomId);
+  if (!entry) return null;
+  const endedAt = mt.endedAt || nowIso();
+  entry.status = 'ended';
+  entry.endedAt = endedAt;
+  entry.turnCount = mt.turnCount || 0;
+  entry.reason = String(reason || '').slice(0, 200) || null;
+  entry.minutes = collectMinutes(roomId, entry.startedAt, endedAt);
+  return entry;
+}
+
+function meetingLogView(entry) {
+  return {
+    id: entry.id,
+    room: entry.room,
+    roomName: entry.roomName || roomNameOf(entry.room),
+    agenda: entry.agenda || '',
+    maxTurns: entry.maxTurns || 0,
+    durationMinutes: entry.durationMinutes || DEFAULT_DURATION_MIN,
+    orderNames: Array.isArray(entry.orderNames) ? entry.orderNames : [],
+    startedAt: entry.startedAt || null,
+    endedAt: entry.endedAt || null,
+    status: entry.status === 'active' ? 'active' : 'ended',
+    turnCount: entry.turnCount || 0,
+    reason: entry.reason || null,
+    minutes: Array.isArray(entry.minutes) ? entry.minutes : []
+  };
+}
+
+function meetingLogList(url) {
+  const limit = clampInt(url && url.searchParams.get('limit'), 1, MAX_MEETING_LOG, 30);
+  const room = String((url && url.searchParams.get('room')) || '');
+  const all = meetingLogStore()
+    .filter((e) => e && typeof e === 'object' && (!room || e.room === room))
+    .map(meetingLogView);
+  all.sort((a, b) => Date.parse(b.startedAt || 0) - Date.parse(a.startedAt || 0));
+  return { ok: true, meetings: all.slice(0, limit), total: all.length };
+}
+
 function finishMeeting(roomId, reason) {
   const id = String(roomId || 'chat');
   const mt = meetingFor(id);
@@ -1260,6 +1414,7 @@ function finishMeeting(roomId, reason) {
   mt.active = false;
   mt.endedAt = nowIso();
   mt.nextAgentId = null;
+  closeMeetingLog(id, mt, reason);
   addMessage({
     room: id, sender: 'system', senderName: '시스템',
     text: reason, isAgent: false, system: true, target: null
@@ -1696,6 +1851,12 @@ async function handle(req, res) {
 
   if (pathname === '/api/meeting' && method === 'POST') {
     return postMeeting(req, res);
+  }
+
+  // 회의록: 진행·종료된 회의 기록(안건·바퀴·참석자·발언)을 모아 봅니다.
+  if (pathname === '/api/meetings' && (method === 'GET' || method === 'HEAD')) {
+    normalize();
+    return sendJson(res, 200, meetingLogList(url));
   }
 
   /* ---- 주제별 작업방 (멀티 룸) ---- */
@@ -2295,10 +2456,13 @@ async function postMeeting(req, res) {
     mt.endedAt = null;
     mt.durationMinutes = durationMinutes;
     mt.durationChosen = durationChosen;
+    mt.agenda = cleanAgenda(body.agenda);
+    openMeetingLog(room, mt);
     addMessage({
       room, sender: 'system', senderName: '시스템',
-      text: '회의를 시작합니다. 최대 ' + maxTurns + '턴 · 순서 ' + order.map(agentName).join(' → ')
-        + ' · ' + durationMinutes + '분 후 자동 종료',
+      text: '회의를 시작합니다.' + (mt.agenda ? ' 안건: ' + mt.agenda + ' ·' : '')
+        + ' 최대 ' + maxTurns + '회 발언 (' + Math.max(1, Math.round(maxTurns / Math.max(1, order.length))) + '바퀴) · 순서 '
+        + order.map(agentName).join(' → ') + ' · ' + durationMinutes + '분 후 자동 종료',
       isAgent: false, system: true, target: null
     });
     saveStore(store);
@@ -2315,6 +2479,7 @@ async function postMeeting(req, res) {
   }
 
   if (action === 'reset') {
+    if (mt.active) closeMeetingLog(room, mt, '회의를 처음 상태로 되돌렸습니다.');
     mt.active = false;
     mt.turnCount = 0;
     mt.nextAgentId = null;
@@ -2545,6 +2710,7 @@ function backupPayload() {
       agents: store.agents,
       roomList: store.roomList,
       meetings: store.meetings,
+      meetingLog: store.meetingLog || [],
       messages: store.messages,
       seq: store.seq
     }
@@ -2581,6 +2747,7 @@ async function postRestore(req, res) {
     messages: raw.messages,
     roomList: raw.roomList || raw.rooms,
     meetings: raw.meetings,
+    meetingLog: raw.meetingLog,
     meeting: raw.meeting,
     seq: raw.seq
   };
@@ -2662,7 +2829,8 @@ function guideJson(req, url) {
       { method: 'POST', path: '/api/upload', description: '사진·파일을 올립니다. 본문: { filename, mimeType, dataBase64 } (최대 ' + MAX_UPLOAD_LABEL + '). 돌아온 file.url 을 attachments 에 넣어 메시지로 보내면 상대가 읽습니다.' },
       { method: 'GET', path: '/uploads/<storedName>', description: '올린 파일을 받습니다. 이미지는 그대로, 그 밖의 파일은 다운로드로 내려갑니다.' },
       { method: 'POST', path: '/api/heartbeat', description: '에이전트 확인 시각을 갱신합니다. 본문: { agentId }' },
-      { method: 'POST', path: '/api/meeting', description: '회의를 시작/종료합니다. 본문: { action: "start"|"stop", room, maxTurns, durationMinutes, order } — room 을 비우면 chat 방이고, durationMinutes 를 비우면 30분입니다.' },
+      { method: 'POST', path: '/api/meeting', description: '회의를 시작/종료합니다. 본문: { action: "start"|"stop", room, maxTurns, durationMinutes, order, agenda } — room 을 비우면 chat 방이고, maxTurns 는 1~30(화면에서는 5·10·15·20·25·30), durationMinutes 를 비우면 30분, agenda 는 회의 안건입니다.' },
+      { method: 'GET', path: '/api/meetings', description: '회의록: 진행·종료된 회의 기록을 최신순으로 돌려줍니다. 쿼리 limit(기본 30), room(선택).' },
       { method: 'GET', path: '/api/rooms', description: '방 목록(기본 방 2개 + 주제별 작업방)을 조회합니다. 각 방의 메시지 수, 회의 상태, 업무 분담판이 함께 들어 있습니다.' },
       { method: 'POST', path: '/api/rooms', description: '주제별 작업방을 만듭니다. 본문: { name, emoji }' },
       { method: 'PATCH', path: '/api/rooms/:id', description: '작업방 이름/이모지를 바꿉니다. 본문: { name, emoji } (기본 방은 ROOM_LOCKED)' },
@@ -2929,7 +3097,8 @@ function apiTable() {
     ['POST', '/api/upload', '사진·파일 업로드 { filename, mimeType, dataBase64 } → file.url'],
     ['GET', '/uploads/&lt;storedName&gt;', '올린 파일 받기 (이미지는 바로, 그 밖의 파일은 다운로드)'],
     ['POST', '/api/heartbeat', '확인 시각 갱신 { agentId }'],
-    ['POST', '/api/meeting', '회의 제어 { action: "start"|"stop", maxTurns, durationMinutes, order }']
+    ['POST', '/api/meeting', '회의 제어 { action: "start"|"stop", maxTurns, durationMinutes, order, agenda }'],
+    ['GET', '/api/meetings', '회의록 목록 (최신순, limit·room 선택, 발언 모음 포함)']
   ];
   return '<table><thead><tr><th>메서드</th><th>경로</th><th>설명</th></tr></thead><tbody>'
     + rows.map((r) => '<tr><td><span class="method">' + r[0] + '</span></td><td><code>' + r[1] + '</code></td><td>' + r[2] + '</td></tr>').join('')
