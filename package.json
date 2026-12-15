@@ -11,9 +11,10 @@
     "test:mentions": "node test/mention-test.js",
     "test:gemini": "node test/gemini-test.js",
     "test:staff": "node test/ai-staff-test.js",
+    "test:groq": "node test/groq-test.js",
     "test:rooms": "node test/rooms-test.js",
     "test:ui": "node test/ui-test.js",
-    "test:all": "node test/smoke-test.js && node test/mention-test.js && node test/gemini-test.js && node test/ai-staff-test.js && node test/rooms-test.js && node test/ui-test.js"
+    "test:all": "node test/smoke-test.js && node test/mention-test.js && node test/gemini-test.js && node test/ai-staff-test.js && node test/groq-test.js && node test/rooms-test.js && node test/ui-test.js"
   },
   "engines": {
     "node": ">=18"

@@ -23,6 +23,8 @@ const Gemini = require('./lib/gemini.js');
 const Exaone = require('./lib/exaone.js');
 // NVIDIA NIM 직원 — OpenAI 호환 API
 const Nvidia = require('./lib/nvidia.js');
+// Groq 직원(그록 · GPT-OSS) — OpenAI 호환 API
+const Groq = require('./lib/groq.js');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -79,9 +81,22 @@ const NVIDIA_FALLBACK_MODELS = String(process.env.NVIDIA_MODEL_FALLBACKS
   .split(',').map((s) => s.trim()).filter(Boolean);
 let nvidiaActiveModel = NVIDIA_MODEL;
 
+// Groq 직원 설정 (무료 API · OpenAI 호환, 키가 없으면 조용히 꺼짐)
+const GROQ_API_KEY = String(process.env.GROQ_API_KEY || '').trim();
+const GROQ_MODEL = String(process.env.GROQ_MODEL || '').trim() || Groq.DEFAULT_MODEL;
+const GROQ_API_URL = String(process.env.GROQ_API_URL || '').trim() || Groq.API_BASE;
+const GROQ_TIMEOUT_MS = clampInt(process.env.GROQ_TIMEOUT_MS, 2000, 120000, Groq.DEFAULT_TIMEOUT_MS);
+const GROQ_ENABLED = !!GROQ_API_KEY;
+const GROQ_CONTEXT = Groq.CONTEXT_MESSAGES;
+const GROQ_MAX_REPLY = 1500;
+// 기본 모델이 내려가거나 그 계정에서 제공되지 않을 때 차례로 시도합니다.
+const GROQ_FALLBACK_MODELS = String(process.env.GROQ_MODEL_FALLBACKS || 'openai/gpt-oss-20b')
+  .split(',').map((s) => s.trim()).filter(Boolean);
+let groqActiveModel = GROQ_MODEL;
+
 const MAX_TEXT = 4000;
 const MAX_MESSAGES = 2000;
-// 기본 직원(피클AI·메타 뮤즈) + API 직원(제미나이·엑사원·엔비디아)까지 5명이 기본이라
+// 기본 직원(피클AI·메타 뮤즈) + API 직원(제미나이·엑사원·엔비디아·그록)까지 6명이 기본이라
 // 사용자가 직접 추가할 여유까지 두고 8명으로 잡습니다.
 const MAX_AGENTS = 8;
 // 주제별 작업방은 30개까지
@@ -123,9 +138,10 @@ const DEFAULT_DURATION_MIN = 30;
 // 예전 기본값(10분)으로 저장된 회의를 30분으로 옮길 때, 사용자가 직접 고른 10분은 건드리지 않습니다.
 const LEGACY_DURATION_MIN = 10;
 
-// 회의 기본 발언 순서 (사용자가 정한 순서): 제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원
-// 여기 없는 직원(사용자가 직접 추가한 에이전트)은 뒤에 붙습니다.
-const DEFAULT_MEETING_ORDER = ['gemini', 'pickle', 'muse', 'nvidia', 'exaone'];
+// 회의 기본 발언 순서 (사용자가 정한 순서): 제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원 → 그록
+// 새로 합류한 그록(Groq)은 기존 다섯 명의 순서를 건드리지 않도록 맨 뒤에 붙습니다.
+// 여기 없는 직원(사용자가 직접 추가한 에이전트)은 그 뒤에 붙습니다.
+const DEFAULT_MEETING_ORDER = ['gemini', 'pickle', 'muse', 'nvidia', 'exaone', 'groq'];
 
 function sameIdList(a, b) {
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
@@ -548,7 +564,7 @@ let store = loadStore();
 
 /* --------------------------- AI 직원 자동 응답 엔진 --------------------------- */
 /*
- * 제미나이(Google) · 엑사원(LG) · 엔비디아(NVIDIA)는 서버가 직접 운영하는 직원입니다.
+ * 제미나이(Google) · 엑사원(LG) · 엔비디아(NVIDIA) · 그록(Groq)은 서버가 직접 운영하는 직원입니다.
  * 키가 없으면 그 직원은 조용히 꺼지고, 나머지 기능(지시·회의·멘션)은 그대로 동작합니다.
  *
  * - 지시실(directive): target 이 나이거나 @이름/@all 로 불렸을 때 한 번 답합니다.
@@ -932,11 +948,28 @@ registerAutoAgent({
     : null
 });
 
+registerAutoAgent({
+  id: 'groq',
+  label: '그록',
+  module: Groq,
+  format: 'openai',
+  enabled: GROQ_ENABLED,
+  model: GROQ_MODEL,
+  fallbacks: GROQ_FALLBACK_MODELS,
+  contextLimit: GROQ_CONTEXT,
+  maxReply: GROQ_MAX_REPLY,
+  maxOutputTokens: 1024,
+  client: GROQ_ENABLED
+    ? Groq.createClient({ apiKey: GROQ_API_KEY, model: GROQ_MODEL, baseUrl: GROQ_API_URL, timeoutMs: GROQ_TIMEOUT_MS })
+    : null
+});
+
 // 기존 이름 유지 (다른 코드·테스트가 이 이름을 씁니다)
 function geminiAgent() { return autoStaffAgent('gemini'); }
 function geminiEnabledHere() { return autoEnabledHere('gemini'); }
 function exaoneEnabledHere() { return autoEnabledHere('exaone'); }
 function nvidiaEnabledHere() { return autoEnabledHere('nvidia'); }
+function groqEnabledHere() { return autoEnabledHere('groq'); }
 function ensureGeminiAgent() { return ensureAutoAgent('gemini'); }
 
 ensureAllAutoAgents();
@@ -1598,6 +1631,17 @@ function roomView(rec, at) {
     board: boardView(rec.id),
     assignments: assignmentList(rec.id)
   };
+}
+
+function autoKeyEnvName(autoOrId) {
+  const id = typeof autoOrId === 'string' ? autoOrId : (autoOrId && autoOrId.id);
+  const map = {
+    gemini: 'GEMINI_API_KEY',
+    exaone: 'EXAONE_API_KEY',
+    nvidia: 'NVIDIA_API_KEY',
+    groq: 'GROQ_API_KEY'
+  };
+  return map[String(id)] || '';
 }
 
 function autoStatus(autoOrId) {
@@ -2441,7 +2485,7 @@ async function postMeeting(req, res) {
     const durationMinutes = clampInt(body.durationMinutes, 1, 240, DEFAULT_DURATION_MIN);
     const durationChosen = body.durationMinutes !== undefined && body.durationMinutes !== null && body.durationMinutes !== '';
     let order = Array.isArray(body.order) ? body.order.map((x) => findAgent(x)).filter(Boolean).map((a) => a.id) : null;
-    // order 를 비우면 기본 발언 순서(제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원)로 회의합니다.
+    // order 를 비우면 기본 발언 순서(제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원 → 그록)로 회의합니다.
     order = order && order.length >= 2 ? order : defaultMeetingOrder(visibleAgents());
     order = Array.from(new Set(order));
     if (order.length < 2) {
@@ -2644,6 +2688,7 @@ function officeView() {
     gemini: autoStatus('gemini'),
     exaone: autoStatus('exaone'),
     nvidia: autoStatus('nvidia'),
+    groq: autoStatus('groq'),
     autoAgents: autoAgents.map((auto) => ({
       id: auto.id,
       name: auto.label,
@@ -2909,7 +2954,7 @@ function guideMarkdown(req, url) {
     '',
     '### POST /api/meeting',
     '본문: `{ "action": "start", "maxTurns": 5, "durationMinutes": 30, "order": ["muse", "pickle"] }` 또는 `{ "action": "stop" }`.',
-    '`order` 를 빼면 기본 발언 순서 **제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원** 중 지금 있는 직원 순서로 회의합니다.',
+    '`order` 를 빼면 기본 발언 순서 **제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원 → 그록(Groq)** 중 지금 있는 직원 순서로 회의합니다.',
     '회의는 정해진 턴 수를 채우거나 시간이 지나면 자동 종료됩니다.',
     '',
     '## 5. 멘션(@) 사용법',
@@ -3260,7 +3305,7 @@ function printBanner() {
     '  에이전트: ' + store.agents.map((a) => a.name + ' (' + a.id + ')').join(', '),
     ...autoAgents.map((auto) => '  ' + auto.label + ': ' + (autoEnabledHere(auto)
       ? '켜짐 (' + auto.activeModel + ')'
-      : '꺼짐 (' + (auto.id === 'gemini' ? 'GEMINI_API_KEY' : auto.id === 'exaone' ? 'EXAONE_API_KEY' : 'NVIDIA_API_KEY') + ' 없음)')),
+      : '꺼짐 (' + (autoKeyEnvName(auto) || 'API 키') + ' 없음)')),
     '  사용자 호칭: ' + userNickname(),
     (OFFICE_KEY ? '  접속 키:  설정됨 (주소 끝에 ?key=... 필요)' : '  접속 키:  없음 (같은 PC에서만 쓰거나, 공개 시 OFFICE_KEY 설정 권장)'),
     (DEMO ? '  데모 모드: 켜짐 (자동 응답 시뮬레이션)' : ''),

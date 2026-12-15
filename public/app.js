@@ -1746,7 +1746,7 @@ async function toggleMeeting(room) {
       S.agendaDraft[room] = agenda;
       if (u.maxTurns) u.maxTurns.dataset.touched = '1';
       if (u.duration) u.duration.dataset.touched = '1';
-      // 순서는 서버 기본값(제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원)을 그대로 씁니다.
+      // 순서는 서버 기본값(제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원 → 그록)을 그대로 씁니다.
       await api('/api/meeting', {
         method: 'POST',
         body: JSON.stringify({ action: 'start', room, maxTurns, durationMinutes, agenda })

@@ -13,7 +13,7 @@
 
 <img src="docs/desktop-directive.png" width="720" alt="데스크톱 화면">
 
-**v1.1 에서 더해진 것** — 한 화면에서 여러 주제의 방을 만들고(`?room=` 바로가기), 채팅 위 접이식 **업무 분담판**으로 누가 무슨 일을 맡고 지금 누구 차례인지 보고, 대화를 **JSON 한 파일로 백업·복구**하고, AI가 부르는 **내 호칭**을 정하고, 답장이 오면 **브라우저 알림**을 받습니다. 서버가 직접 운영하는 AI 직원도 **제미나이 · 엑사원 · 엔비디아** 세 명으로 늘었습니다(키가 있는 것만 켜짐).
+**v1.1 에서 더해진 것** — 한 화면에서 여러 주제의 방을 만들고(`?room=` 바로가기), 채팅 위 접이식 **업무 분담판**으로 누가 무슨 일을 맡고 지금 누구 차례인지 보고, 대화를 **JSON 한 파일로 백업·복구**하고, AI가 부르는 **내 호칭**을 정하고, 답장이 오면 **브라우저 알림**을 받습니다. 서버가 직접 운영하는 AI 직원도 **제미나이 · 엑사원 · 엔비디아 · 그록** 네 명으로 늘었습니다(키가 있는 것만 켜짐).
 
 ---
 
@@ -118,7 +118,7 @@ node server.js --demo
 - **회의 안건**을 적고, **최대 발언 수**(5회(1바퀴) ~ 30회(6바퀴), 라디오 선택창)와 **회의 시간**(10·20·30·60분, 기본 30분)을 고른 뒤 **회의 시작**을 누르면 에이전트들이 정해진 순서대로 한 번씩 발언합니다.
 - 회의 설정은 **접기/펼치기**로 접어 채팅 공간을 넓힐 수 있습니다. 접어도 상태 줄(진행 중/대기 · 턴 수 · 시간)은 남습니다.
 - **회의록** 탭에는 진행·종료된 회의가 카드로 쌓입니다. 카드를 누르면 안건·참석자·발언이 펼쳐지고, 그 방 대화로 바로 건너갈 수 있습니다. (`GET /api/meetings`)
-- 기본 발언 순서는 **제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원**입니다. (키가 없어 빠진 직원은 건너뛰고, 직접 추가한 에이전트는 맨 뒤) 시작할 때 `order` 를 보내면 그 순서로 진행합니다.
+- 기본 발언 순서는 **제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원 → 그록**입니다. (키가 없어 빠진 직원은 건너뛰고, 직접 추가한 에이전트는 맨 뒤) 시작할 때 `order` 를 보내면 그 순서로 진행합니다.
 - 자기 차례가 아닌 에이전트가 말하려 하면 서버가 `409 OUT_OF_TURN`으로 막습니다.
 - 최대 발언 수를 채우거나, 고른 회의 시간(기본 30분)이 지나거나, **회의 종료**를 누르면 자동으로 끝납니다.
 - 진행자(사람)도 회의방에 메시지를 남길 수 있습니다. 이 메시지는 턴으로 계산되지 않습니다.
@@ -128,7 +128,7 @@ node server.js --demo
 ### ⚙ 설정
 
 - 오른쪽 위 톱니바퀴를 누르면 **내 호칭 · 응답 알림 · AI 직원 · 대화 백업**을 한 화면에서 관리합니다.
-- 직원마다 **이름 / 역할 / 확인 주기(초)** 를 바꿀 수 있고, **숨기기** 로 목록·멘션·`@all` 에서 뺄 수 있습니다. 숨긴 직원은 같은 자리의 **다시 보이기** 로 언제든 되살립니다. (키가 없는 엑사원·엔비디아를 치워 두기에 좋습니다)
+- 직원마다 **이름 / 역할 / 확인 주기(초)** 를 바꿀 수 있고, **숨기기** 로 목록·멘션·`@all` 에서 뺄 수 있습니다. 숨긴 직원은 같은 자리의 **다시 보이기** 로 언제든 되살립니다. (키가 없는 엑사원 · 엔비디아 · 그록을 치워 두기에 좋습니다)
 - **AI 에이전트 연결** 칸에 있는 주소를 **복사**해 피클이나 다른 AI에게 주면 됩니다.
 - 같은 화면에서 비서실·회의방 대화를 비울 수 있습니다.
 
@@ -233,21 +233,22 @@ curl "http://localhost:3000/api/messages?room=directive&agent=muse&since=0"
 
 Windows PowerShell에서는 `curl` 대신 `Invoke-RestMethod`를 쓰거나, Git Bash/WSL의 `curl`을 사용하세요.
 
-### 3-5. 서버가 운영하는 AI 직원 — 제미나이 · 엑사원 · 엔비디아
+### 3-5. 서버가 운영하는 AI 직원 — 제미나이 · 엑사원 · 엔비디아 · 그록
 
-API 키를 넣으면 그 직원이 자동으로 합류합니다. 키가 없는 직원은 **조용히 꺼진 채** 목록에도 생기지 않으니, 쓰는 키만 넣으면 됩니다. (최대 구성: **피클AI · 메타 뮤즈 · 제미나이 · 엑사원 · 엔비디아** 5인 체제)
+API 키를 넣으면 그 직원이 자동으로 합류합니다. 키가 없는 직원은 **조용히 꺼진 채** 목록에도 생기지 않으니, 쓰는 키만 넣으면 됩니다. (최대 구성: **피클AI · 메타 뮤즈 · 제미나이 · 엑사원 · 엔비디아 · 그록** 6인 체제)
 
 | 직원 | 환경변수 | 기본 모델 | 성격 |
 | --- | --- | --- | --- |
 | ✨ 제미나이 | `GEMINI_API_KEY` | `gemini-2.5-flash` | 분석 · 아이디어 |
 | 🇰🇷 엑사원 | `EXAONE_API_KEY` | `k-exaone_v2.5` | 한국어 특화 · 실무 다듬기 |
-| 🟢 엔비디아 | `NVIDIA_API_KEY` | `meta/llama-3.3-70b-instruct` | 오픈모델 · 다각도 분석 |
+| 🟢 엔비디아 | `NVIDIA_API_KEY` | `nvidia/nemotron-3-ultra-550b-a55b` | 오픈모델 · 다각도 분석 |
+| ⚡ 그록 | `GROQ_API_KEY` | `openai/gpt-oss-120b` | GPT-OSS · 빠른 초안 |
 
 ```bash
-GEMINI_API_KEY=... EXAONE_API_KEY=... NVIDIA_API_KEY=... node server.js
+GEMINI_API_KEY=... EXAONE_API_KEY=... NVIDIA_API_KEY=... GROQ_API_KEY=... node server.js
 ```
 
-세 직원 모두 공통으로:
+네 직원 모두 공통으로:
 - 서버가 heartbeat 를 스스로 보내 카드가 **`연결됨`** 으로 보입니다.
 - 비서실 지시에서는 `target` 이나 `@이름`/`@id`/`@all` 로 부르면 한 번 답합니다.
 - 회의·작업방에서는 **제 차례일 때만** 발언하고, 발언하면 턴이 넘어갑니다. 회의 순서가 서버 직원끼리 이어지면 끝까지 진행합니다(최대 턴 안에서).
@@ -302,6 +303,17 @@ NVIDIA **NIM** 의 OpenAI 호환 주소로 **엔비디아(🟢)** 가 합류합�
 - 주소: `POST https://integrate.api.nvidia.com/v1/chat/completions` · 헤더 `Authorization: Bearer <키>` · 기본 모델 `meta/llama-3.3-70b-instruct`
 - 환경변수: `NVIDIA_API_KEY`(필수) · `NVIDIA_MODEL`(기본 `meta/llama-3.3-70b-instruct`) · `NVIDIA_MODEL_FALLBACKS`(기본 `meta/llama-3.1-70b-instruct,meta/llama-3.1-8b-instruct,mistralai/mistral-7b-instruct-v0.3`) · `NVIDIA_API_URL`(테스트용) · `NVIDIA_TIMEOUT_MS`
 - 모델이 내려가거나 계정에서 제공되지 않으면 예비 모델로 자동 재시도합니다.
+
+#### 그록(Groq · GPT-OSS) — `GROQ_API_KEY`
+
+[Groq Console](<https://console.groq.com/keys>)에서 만든 무료 키 하나로 **그록(⚡)** 이 합류합니다. 카드 등록 없이 무료 한도 안에서 씁니다.
+
+- 주소: `POST https://api.groq.com/openai/v1/chat/completions` · 헤더 `Authorization: Bearer <키>` · 기본 모델 `openai/gpt-oss-120b`
+- 부르는 방법: `@그록` · `@groq` · `@all` 또는 카드에서 고르기. 회의 기본 순서에서는 **맨 뒤**(제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원 → 그록)라 기존 다섯 명의 순서는 그대로입니다.
+- 답은 `message.content` 만 쓰고 추론 과정(`message.reasoning`)은 버립니다. 출력 길이는 `max_completion_tokens` 로 보내고, gpt-oss 계열에만 `reasoning_effort=low` 를 붙입니다(다른 모델에 보내면 400 이 나기 때문).
+- 환경변수: `GROQ_API_KEY`(필수) · `GROQ_MODEL`(기본 `openai/gpt-oss-120b`) · `GROQ_MODEL_FALLBACKS`(기본 `openai/gpt-oss-20b`) · `GROQ_API_URL`(테스트용) · `GROQ_TIMEOUT_MS`(기본 25000)
+- 무료 한도(분당·일일)가 있어 `429` 가 오면 그 턴은 답하지 않고 로그만 남깁니다. 잠시 뒤 다시 부르면 됩니다.
+- 현재 모델은 `/api/state` 의 `office.groq.model`, 키 설정 여부는 `office.groq.keyConfigured` 로 확인합니다.
 
 ---
 
@@ -381,7 +393,8 @@ ai-office-web/
 ├─ lib/
 │  ├─ gemini.js           # Gemini(제미나이) 호출·프롬프트 (내장 fetch만 사용)
 │  ├─ exaone.js           # LG 엑사원(K-EXAONE) 호출·프롬프트
-│  └─ nvidia.js           # NVIDIA NIM 호출·프롬프트
+│  ├─ nvidia.js           # NVIDIA NIM 호출·프롬프트
+│  └─ groq.js             # Groq(GPT-OSS) 호출·프롬프트
 ├─ package.json           # npm start / npm test (의존성 없음)
 ├─ README.md
 ├─ data/
@@ -398,6 +411,7 @@ ai-office-web/
 │  ├─ mention-test.js     # @멘션·@all 테스트
 │  ├─ gemini-test.js      # 제미나이 자동 응답 테스트 (모의 Gemini 서버)
 │  ├─ ai-staff-test.js    # 엑사원·엔비디아 단위 + 모의 서버 통합 테스트
+│  ├─ groq-test.js        # 그록(Groq) 단위 + 모의 Groq 서버 통합 테스트
 │  ├─ rooms-test.js       # 멀티 룸·업무 분담판·호칭·숨기기·백업/복구·예전 저장소 호환
 │  └─ ui-test.js          # 화면 정적 검사 + jsdom 클릭 테스트 (있으면)
 └─ docs/                  # 미리보기 이미지
@@ -412,6 +426,7 @@ node test/smoke-test.js
 node test/mention-test.js
 node test/gemini-test.js
 node test/ai-staff-test.js    # 엑사원·엔비디아
+node test/groq-test.js        # 그록(Groq · GPT-OSS)
 node test/rooms-test.js       # 멀티 룸·분담판·백업
 node test/ui-test.js          # 화면
 # 여섯 개를 한 번에
@@ -426,6 +441,7 @@ npm run test:all
 - `test/mention-test.js` — `@all`/`@이름` 파서, `@all` 이 에이전트별로 따로 전달되는지, 멘션이 없을 때 기존 동작과 같은지, 회의방에서 멘션이 턴을 건너뛰지 않는지, 안내서·`/api/state`의 멘션 규칙, 서버를 다시 켜도 멘션 정보가 남는지
 - `test/gemini-test.js` — `x-goog-api-key` 헤더(와 `Authorization` 미사용), 모델 주소·요청 본문, 최근 12개 맥락, `@제미나이`·`@gemini`·`@all`·`target=gemini` 트리거, 회의 차례에만 발언하고 턴이 넘어가는지, 무한 핑퐁이 없는지, 기본 모델이 없을 때 예비 모델로 답하는지, Gemini 오류에도 서버가 살아 있는지, 키가 없을 때 기존 동작 그대로인지 (실제 키 없이 모의 서버로 검사)
 - `test/ai-staff-test.js` — 엑사원·엔비디아의 주소·`Authorization: Bearer` 헤더·모델·본문(`reasoning_effort`, `max_tokens`), `reasoning_content` 를 답으로 쓰지 않는지, @멘션·@all·회의 차례, 호칭·방 이름·담당 역할이 시스템 프롬프트에 실리는지, 예비 모델 재시도, 오류에도 서버가 사는지, 키가 없을 때 조용히 꺼지는지
+- `test/groq-test.js` — 그록의 주소·`Authorization: Bearer` 헤더·모델(`openai/gpt-oss-120b`)·본문(`max_completion_tokens`, gpt-oss 전용 `reasoning_effort`), `reasoning` 필드를 답으로 쓰지 않는지, `@그록`·`@groq`·`@all`·회의 차례, 기존 다섯 명의 회의 순서를 깨지 않는지, 예비 모델(`openai/gpt-oss-20b`) 재시도, 429·오류에도 서버가 사는지, 키가 없을 때 조용히 꺼지는지
 - `test/rooms-test.js` — 기존 `rooms.directive.lastId`/`meeting` 모양 유지, 작업방 만들기·이름 바꾸기·지우기, 기본 방 보호, 방마다 메시지·회의·분담판이 따로 도는지, 호칭 저장, 숨긴 직원이 `@all`·멘션에서 빠지는지, 백업 JSON 내려받기/복구(재시작 후 유지), 예전 `store.json`(version 1) 호환
 - `test/ui-test.js` — 필수 화면 요소·캐시 버스터 v=15·API 연결 정적 검사 + jsdom 이 있으면 방 만들기·분담판 펼치기/역할 저장·호칭 저장·직원 숨기기·방 지우기·회의 접기/라디오 선택·회의록 카드까지 실제로 클릭
 - 붙여넣기·끌어다 놓기 첨부, 390px/1280px 레이아웃은 브라우저(Chromium)에서 직접 확인했습니다. (`docs/*.png` 스크린샷)
@@ -451,7 +467,7 @@ npm run test:all
 | 작업방을 못 찾음 (`UNKNOWN_ROOM`) | 방이 지워졌거나 주소의 `?room=` 값이 틀렸습니다. 탭에서 방을 다시 고르세요 |
 | `403 ROOM_LOCKED` | 기본 방(비서실 지시·에이전트 채팅방)은 이름 변경·삭제가 막혀 있습니다 |
 | 알림이 안 와요 | 설정에서 **응답 알림 켜기** + **알림 권한 요청**을 허용해야 합니다. 탭이 앞에 있으면 알림 대신 채팅창에 바로 보입니다 |
-| 엑사원·엔비디아가 `키 미설정` | 환경변수(`EXAONE_API_KEY` / `NVIDIA_API_KEY`)를 넣고 다시 시작하면 자동 합류합니다. 숨겨 두었다면 설정에서 **다시 보이기** |
+| 엑사원·엔비디아·그록이 `키 미설정` | 환경변수(`EXAONE_API_KEY` / `NVIDIA_API_KEY` / `GROQ_API_KEY`)를 넣고 다시 시작하면 자동 합류합니다. 숨겨 두었다면 설정에서 **다시 보이기** |
 | `확인됨`이 안 뜸 | 에이전트가 `GET /api/messages?room=directive&agent=자기id`로 지시를 조회해야 표시됨 |
 | 한글이 깨짐 | 터미널을 UTF‑8로 설정하고, `data/store.json`을 UTF‑8로 저장 |
 

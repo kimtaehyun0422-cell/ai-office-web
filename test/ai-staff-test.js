@@ -97,7 +97,7 @@ function startServer(port, extraEnv, dataDirArg) {
   const logs = [];
   const child = spawn(process.execPath, [SERVER], {
     env: Object.assign({}, process.env, {
-      PORT: String(port), OFFICE_DATA: dataDir, GEMINI_API_KEY: ''
+      PORT: String(port), OFFICE_DATA: dataDir, GEMINI_API_KEY: '', GROQ_API_KEY: ''
     }, extraEnv || {}),
     stdio: ['ignore', 'pipe', 'pipe']
   });
