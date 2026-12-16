@@ -3020,6 +3020,8 @@ const TEAM_MEMBER = {
     role: '한국어 감각 · 실행 문장',
     focus: '손님·거래처에 그대로 보낼 말, 말투 다듬기',
     temperature: 0.7,
+    // 엑사원은 추론 토큰이 본문을 비우므로 넉넉하게 줍니다. (그록·엔비디아 기본 1024)
+    maxOutputTokens: 3072,
     brief: [
       '[네 몫] 한국어 감각과 실행 문장.',
       '- 첫 줄에 네 결론 한 줄.',
@@ -3198,13 +3200,14 @@ function teamRequestFor(auto, task) {
   };
   const instruction = '위 지시를 네 담당 역할로만 지금 답해 줘. 한국어, 6~10줄, 결론 먼저.';
   const temperature = Number.isFinite(Number(meta.temperature)) ? Number(meta.temperature) : 0.6;
+  const maxTokens = Number(meta.maxOutputTokens) > 0 ? Number(meta.maxOutputTokens) : 1024;
   const systemPrompt = teamSystemPrompt(auto);
   if (auto.format === 'gemini') {
     return {
       contents: auto.module.appendInstruction(auto.module.buildContents([turn], { limit: 1 }), instruction),
       systemPrompt,
       temperature,
-      maxOutputTokens: 1024
+      maxOutputTokens: maxTokens
     };
   }
   return {
@@ -3212,7 +3215,7 @@ function teamRequestFor(auto, task) {
     instruction,
     systemPrompt,
     temperature,
-    maxOutputTokens: 1024
+    maxOutputTokens: maxTokens
   };
 }
 

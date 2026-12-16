@@ -272,6 +272,11 @@ async function main() {
     ok(/한국어 감각|실행 문장/.test(exaoneSys), '엑사원에게 한국어 감각·실행 문장 몫을 맡김');
     ok(/제미나이/.test(geminiSys) && /엑사원/.test(exaoneSys), '각자 자기 이름의 시스템 프롬프트를 그대로 이어받음');
 
+    const exaoneBody = mocks.exaone.state.requests[0].parsed;
+    const geminiBody = mocks.gemini.state.requests[0].parsed;
+    ok(exaoneBody && exaoneBody.max_tokens === 3072, '엑사원은 추론 토큰이 본문을 비우지 않게 3072 토큰을 줌', JSON.stringify(exaoneBody && exaoneBody.max_tokens));
+    ok(geminiBody && geminiBody.generationConfig && geminiBody.generationConfig.maxOutputTokens === 1024, '다른 직원은 1024 토큰', JSON.stringify(geminiBody && geminiBody.generationConfig));
+
     const nvidiaSys = systemPromptOf(mocks.nvidia);
     ok(/수치/.test(nvidiaSys) && /논리 검증/.test(nvidiaSys), '엔비디아에게 수치·논리 검증 몫을 맡김');
     const nvidiaTexts = mocks.nvidia.state.requests
