@@ -43,11 +43,12 @@ const GEMINI_API_KEY = String(process.env.GEMINI_API_KEY || '').trim();
 const GEMINI_MODEL = String(process.env.GEMINI_MODEL || '').trim() || Gemini.DEFAULT_MODEL;
 // 테스트·프록시용 주소 바꾸기. 비우면 Google 공식 주소를 씁니다.
 const GEMINI_API_URL = String(process.env.GEMINI_API_URL || '').trim() || Gemini.API_BASE;
-const GEMINI_TIMEOUT_MS = clampInt(process.env.GEMINI_TIMEOUT_MS, 2000, 60000, Gemini.DEFAULT_TIMEOUT_MS);
+const GEMINI_TIMEOUT_MS = clampInt(process.env.GEMINI_TIMEOUT_MS, 2000, 120000, Gemini.DEFAULT_TIMEOUT_MS);
 const GEMINI_ENABLED = !!GEMINI_API_KEY;
 const GEMINI_CONTEXT = Gemini.CONTEXT_MESSAGES;
 const GEMINI_MAX_REPLY = 1500;
-// 구글이 모델을 단종·라우팅할 때를 대비한 예비 모델 (모델 없음 오류일 때만 시도)
+// 구글이 모델을 단종·라우팅하거나 그 모델만 붐빌 때를 대비한 예비 모델
+// (모델 없음 · 503 high demand · 429 분당 한도 · 첫 모델 시간 초과일 때 시도)
 const GEMINI_FALLBACK_MODELS = String(process.env.GEMINI_MODEL_FALLBACKS || 'gemini-3.5-flash-lite,gemini-flash-latest')
   .split(',').map((s) => s.trim()).filter(Boolean);
 // 이번 실행에서 실제로 답한 모델 (기본은 GEMINI_MODEL)
@@ -61,7 +62,8 @@ const EXAONE_TIMEOUT_MS = clampInt(process.env.EXAONE_TIMEOUT_MS, 2000, 120000, 
 const EXAONE_ENABLED = !!EXAONE_API_KEY;
 const EXAONE_CONTEXT = Exaone.CONTEXT_MESSAGES;
 const EXAONE_MAX_REPLY = 1500;
-// 엑사원 모델 이름이 바뀌었을 때를 대비한 예비 모델 (모델 없음 오류일 때만 시도)
+// 엑사원 모델 이름이 바뀌었거나 그 모델만 밀릴 때를 대비한 예비 모델
+// (모델 없음 · 503 · 429 일 때 시도. 시간 초과는 90초를 한 번 더 기다리지 않습니다)
 const EXAONE_FALLBACK_MODELS = String(process.env.EXAONE_MODEL_FALLBACKS || 'k-exaone,k-exaone-2.5')
   .split(',').map((s) => s.trim()).filter(Boolean);
 let exaoneActiveModel = EXAONE_MODEL;
@@ -611,6 +613,12 @@ function registerAutoAgent(def) {
     activeModel: def.model,
     configuredModel: def.model,
     fallbacks: Array.isArray(def.fallbacks) ? def.fallbacks.slice() : [],
+    // 시간 초과(abort)일 때 예비 모델로 다시 시도할 횟수 (기본 0 = 재시도 안 함)
+    retryOnTimeout: Number(def.retryOnTimeout) > 0 ? Number(def.retryOnTimeout) : 0,
+    // 한 번 부를 때 기다리는 시간 (ms). /api/state 로 실제 적용값을 확인할 수 있게 둡니다.
+    timeoutMs: Number(def.timeoutMs) > 0
+      ? Number(def.timeoutMs)
+      : (Number(def.module && def.module.DEFAULT_TIMEOUT_MS) > 0 ? Number(def.module.DEFAULT_TIMEOUT_MS) : null),
     contextLimit: def.contextLimit || def.module.CONTEXT_MESSAGES || 12,
     maxReply: def.maxReply || 1500,
     maxOutputTokens: def.maxOutputTokens || 1024,
@@ -748,14 +756,28 @@ async function processAutoQueue(auto) {
   }
 }
 
-// 모델이 없거나 단종된 경우("not found")뿐 아니라, NVIDIA NIM 이 그 모델을 잠시 내렸을 때
-// 오는 400 DEGRADED / 503 Overloaded 같은 일시 장애도 예비 모델로 넘어가도록 잡습니다.
-function isModelUnavailable(err) {
+// 시간 초과는 그 모델이 유난히 느릴 때 납니다. 예비 모델은 훨씬 빨리 답하는 경우가 많으므로
+// 제미나이(retryOnTimeout: 1)만 다른 모델로 한 번 더 시도합니다.
+// 엑사원은 기본 시간 초과가 90초라 한 번 더 기다리면 미니앱 폴링 상한(150초)에 닿기 때문입니다.
+function isTimeoutError(err) {
+  if (!err) return false;
+  const name = String(err.name || '');
+  const msg = String(err.message || err);
+  return err.timeout === true || name === 'TimeoutError' || name === 'AbortError'
+    || /abort|timeout|timed out|시간 초과/i.test(msg);
+}
+
+// 모델이 없거나 단종된 경우("not found")뿐 아니라, 그 모델만 잠시 밀리거나 느릴 때 오는
+// 503 Overloaded / 429 분당 한도 / 시간 초과(abort) 도 예비 모델로 넘어가도록 잡습니다.
+function isModelUnavailable(err, auto) {
   if (!err) return false;
   if (err.status === 404 || err.status === 410) return true;
   // 503 은 서비스가 잠깐 밀릴 때 옵니다. (Gemini "high demand", NIM Overloaded)
   // 그 모델만 붐비는 것일 수 있으니 예비 모델로 한 번 더 시도합니다.
   if (err.status === 503) return true;
+  // 429 는 분당·일일 한도입니다. 모델마다 한도가 따로 잡히는 경우가 있어 예비 모델도 시도합니다.
+  if (err.status === 429) return true;
+  if (isTimeoutError(err)) return !!(auto && Number(auto.retryOnTimeout) > 0);
   const msg = String(err.message || '').toLowerCase();
   if (/degraded|cannot be invoked|temporarily unavailable|overloaded|high demand|is not available|not available|service unavailable/.test(msg)) return true;
   return /not found|not_found|is not supported|no longer available|does not exist|unknown model|unsupported model|invalid model|deprecated/.test(msg);
@@ -764,6 +786,9 @@ function isModelUnavailable(err) {
 async function generateWithFallback(auto, request) {
   const models = [auto.activeModel].concat(auto.fallbacks)
     .filter((m, i, arr) => m && arr.indexOf(m) === i);
+  // 시간 초과로 다른 모델을 다시 부르는 횟수 상한 (0 이면 재시도하지 않음)
+  const timeoutBudget = Number(auto.retryOnTimeout) > 0 ? Number(auto.retryOnTimeout) : 0;
+  let timeouts = 0;
   let lastErr = null;
   for (const model of models) {
     try {
@@ -775,7 +800,12 @@ async function generateWithFallback(auto, request) {
       return result;
     } catch (err) {
       lastErr = err;
-      if (!isModelUnavailable(err)) throw err;
+      // 오래 기다린 끝의 시간 초과는 전체 대기 시간을 지키려고 정해진 횟수까지만 재시도합니다.
+      if (isTimeoutError(err)) {
+        timeouts += 1;
+        if (timeouts > timeoutBudget) throw err;
+      }
+      if (!isModelUnavailable(err, auto)) throw err;
       console.warn('[AI 오피스] 모델 ' + model + ' 을(를) 쓸 수 없어 다음 모델을 시도합니다: ' + err.message);
     }
   }
@@ -947,6 +977,8 @@ registerAutoAgent({
   enabled: GEMINI_ENABLED,
   model: GEMINI_MODEL,
   fallbacks: GEMINI_FALLBACK_MODELS,
+  retryOnTimeout: 1,
+  timeoutMs: GEMINI_TIMEOUT_MS,
   contextLimit: GEMINI_CONTEXT,
   maxReply: GEMINI_MAX_REPLY,
   maxOutputTokens: 1024,
@@ -963,6 +995,7 @@ registerAutoAgent({
   enabled: EXAONE_ENABLED,
   model: EXAONE_MODEL,
   fallbacks: EXAONE_FALLBACK_MODELS,
+  timeoutMs: EXAONE_TIMEOUT_MS,
   contextLimit: EXAONE_CONTEXT,
   maxReply: EXAONE_MAX_REPLY,
   maxOutputTokens: Exaone.DEFAULT_MAX_TOKENS,
@@ -979,6 +1012,7 @@ registerAutoAgent({
   enabled: NVIDIA_ENABLED,
   model: NVIDIA_MODEL,
   fallbacks: NVIDIA_FALLBACK_MODELS,
+  timeoutMs: NVIDIA_TIMEOUT_MS,
   contextLimit: NVIDIA_CONTEXT,
   maxReply: NVIDIA_MAX_REPLY,
   maxOutputTokens: 1024,
@@ -995,6 +1029,7 @@ registerAutoAgent({
   enabled: GROQ_ENABLED,
   model: GROQ_MODEL,
   fallbacks: GROQ_FALLBACK_MODELS,
+  timeoutMs: GROQ_TIMEOUT_MS,
   contextLimit: GROQ_CONTEXT,
   maxReply: GROQ_MAX_REPLY,
   maxOutputTokens: 1024,
@@ -1786,6 +1821,7 @@ function autoStatus(autoOrId) {
     enabled: autoEnabledHere(auto),
     model: auto.activeModel,
     configuredModel: auto.configuredModel,
+    timeoutMs: auto.timeoutMs,
     agentId: auto.id,
     keyConfigured: auto.enabled,
     hidden: isAgentHidden(auto.id)

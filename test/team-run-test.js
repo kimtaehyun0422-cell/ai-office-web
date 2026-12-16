@@ -27,6 +27,9 @@ const EXAONE_KEY = 'exaone-test-key';
 const NVIDIA_KEY = 'nvapi-test-key';
 const GROQ_KEY = 'gsk-test-key';
 const REPLY_DELAY_MS = 250;
+// 시간 초과 검사를 빨리 돌리려고 테스트 서버만 1.5초로 낮춥니다. (실제 기본값 35초)
+const TEAM_TIMEOUT_MS = 1500;
+const TEAM_SLOW_MS = 1800;
 
 let passed = 0;
 let failed = 0;
@@ -158,7 +161,17 @@ async function startMockOpenAI(port, name, reply) {
 }
 
 async function startMockGemini(port, reply) {
-  const state = { reply: reply || '제미나이 몫의 답입니다.', delayMs: REPLY_DELAY_MS, requests: [] };
+  const state = {
+    reply: reply || '제미나이 몫의 답입니다.',
+    delayMs: REPLY_DELAY_MS,
+    // 시간 초과 재현용: slowOnce 는 첫 요청만, slowAll 은 전부 느리게 답합니다.
+    slowOnce: false,
+    slowAll: false,
+    slowMs: 0,
+    failOnce: false,
+    failStatus: 500,
+    requests: []
+  };
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
@@ -166,7 +179,18 @@ async function startMockGemini(port, reply) {
       let parsed = null;
       try { parsed = JSON.parse(body); } catch (_) { parsed = null; }
       state.requests.push({ method: req.method, url: req.url, headers: req.headers, body, parsed });
+      const slow = state.slowAll || state.slowOnce;
+      if (state.slowOnce) state.slowOnce = false;
       if (state.delayMs) await sleep(state.delayMs);
+      if (slow && state.slowMs) await sleep(state.slowMs);
+      // 시간 초과로 클라이언트(fetch)가 끊긴 뒤에는 응답을 쓸 곳이 없습니다.
+      if (res.writableEnded || res.destroyed) return;
+      if (state.failOnce) {
+        state.failOnce = false;
+        res.writeHead(state.failStatus, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: state.failStatus, message: '제미나이 모의 오류 ' + state.failStatus } }));
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         candidates: [{
@@ -221,6 +245,7 @@ async function main() {
   const ctx = startServer(3364, {
     GEMINI_API_KEY: GEMINI_KEY,
     GEMINI_API_URL: mocks.gemini.base,
+    GEMINI_TIMEOUT_MS: String(TEAM_TIMEOUT_MS),
     EXAONE_API_KEY: EXAONE_KEY,
     EXAONE_API_URL: mocks.exaone.base,
     NVIDIA_API_KEY: NVIDIA_KEY,
@@ -309,6 +334,40 @@ async function main() {
     mocks.exaone.state.failStatus = 500;
     const retriedCard = retried.json && retried.json.agents[0];
     ok(retriedCard && retriedCard.ok === true, '503 이 오면 예비 모델로 다시 시도해 답을 받음', JSON.stringify(retriedCard && retriedCard.error));
+
+    // 제미나이: 첫 모델이 느려 시간 초과(abort)여도 예비 모델로 답을 받습니다. (2026-12-16 완화)
+    mocks.gemini.state.slowOnce = true;
+    mocks.gemini.state.slowMs = TEAM_SLOW_MS;
+    const slowMark = mocks.gemini.state.requests.length;
+    const slowRun = await post(api, '/api/team-run', { task: '가볍게 한 줄만', agents: ['gemini'] });
+    mocks.gemini.state.slowOnce = false;
+    const slowCard = slowRun.json && slowRun.json.agents[0];
+    ok(slowCard && slowCard.ok === true && slowCard.text, '첫 모델이 시간 초과여도 예비 모델로 답 카드를 받음', JSON.stringify(slowCard && slowCard.error));
+    const slowTried = mocks.gemini.state.requests.slice(slowMark).map((x) => x.url);
+    ok(slowTried.length === 2 && slowTried[1] !== slowTried[0], '시간 초과 뒤 다른 모델로 한 번 더 시도', slowTried.join(' / '));
+    ok(slowCard && slowCard.ms >= TEAM_TIMEOUT_MS - 100, '시간 초과까지 기다린 시간이 카드에 담김 (ms)', String(slowCard && slowCard.ms));
+
+    // 예비 모델까지 느리면 한 번에서 멈춰 대기 시간이 무한정 늘지 않습니다.
+    mocks.gemini.state.slowAll = true;
+    mocks.gemini.state.slowMs = TEAM_SLOW_MS;
+    const allSlowMark = mocks.gemini.state.requests.length;
+    const allSlowRun = await post(api, '/api/team-run', { task: '가볍게 한 줄만', agents: ['gemini'] });
+    mocks.gemini.state.slowAll = false;
+    const allSlowCard = allSlowRun.json && allSlowRun.json.agents[0];
+    ok(allSlowCard && allSlowCard.ok === false && /시간 초과/.test(allSlowCard.error || ''),
+      '예비 모델도 시간 초과면 그 카드만 실패로 남김', JSON.stringify(allSlowCard && allSlowCard.error));
+    ok(mocks.gemini.state.requests.length - allSlowMark === 2,
+      '시간 초과 재시도는 한 번까지만 (미니앱 폴링 150초 안에 들어오게)', String(mocks.gemini.state.requests.length - allSlowMark));
+
+    // 429(분당 한도)도 예비 모델로 한 번 더 시도합니다.
+    mocks.gemini.state.failOnce = true;
+    mocks.gemini.state.failStatus = 429;
+    const rateMark = mocks.gemini.state.requests.length;
+    const rateRun = await post(api, '/api/team-run', { task: '가볍게 한 줄만', agents: ['gemini'] });
+    mocks.gemini.state.failStatus = 500;
+    const rateCard = rateRun.json && rateRun.json.agents[0];
+    ok(rateCard && rateCard.ok === true, '429(분당 한도)도 예비 모델로 답을 받음', JSON.stringify(rateCard && rateCard.error));
+    ok(mocks.gemini.state.requests.length - rateMark === 2, '429 는 예비 모델 한 번 더', String(mocks.gemini.state.requests.length - rateMark));
 
     console.log('\n[3] 비동기 실행 (jobId → GET ?job=...)');
 

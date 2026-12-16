@@ -26,6 +26,9 @@ const Gemini = require('../lib/gemini.js');
 const SERVER = path.join(__dirname, '..', 'server.js');
 const MODEL = 'gemini-2.5-flash';
 const TEST_KEY = 'AQ.test-key-not-real';
+// 시간 초과 검사를 빨리 돌리려고 테스트 서버만 3초로 낮춥니다. (실제 기본값 35초)
+const TEST_TIMEOUT_MS = 3000;
+const TEST_SLOW_MS = 3600;
 let passed = 0;
 let failed = 0;
 
@@ -110,14 +113,27 @@ async function startMockGemini(port) {
     reply: '모의 응답입니다.',
     fail: false,
     failStatus: 500,
+    failOnce: false,
+    // 시간 초과 재현용: slowOnce 는 첫 요청만, slowAll 은 전부 느리게 답합니다.
+    slowOnce: false,
+    slowAll: false,
+    slowMs: 0,
+    slowModel: '',
     blockModel: '',
     blockStatus: 404
   };
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
-    req.on('end', () => {
+    req.on('end', async () => {
       state.requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+      const slow = state.slowAll
+        || state.slowOnce
+        || (state.slowModel && req.url.includes('/models/' + state.slowModel + ':'));
+      if (state.slowOnce) state.slowOnce = false;
+      if (slow && state.slowMs) await sleep(state.slowMs);
+      // 시간 초과로 클라이언트(fetch)가 끊긴 뒤에는 응답을 쓸 곳이 없습니다.
+      if (res.writableEnded || res.destroyed) return;
       if (state.blockModel && req.url.includes('/models/' + state.blockModel + ':')) {
         res.writeHead(state.blockStatus, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
@@ -127,6 +143,12 @@ async function startMockGemini(port) {
             status: 'NOT_FOUND'
           }
         }));
+        return;
+      }
+      if (state.failOnce) {
+        state.failOnce = false;
+        res.writeHead(state.failStatus, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: state.failStatus, message: '모의 오류 ' + state.failStatus, status: 'ERROR' } }));
         return;
       }
       if (state.fail) {
@@ -145,7 +167,16 @@ async function startMockGemini(port) {
   return {
     state,
     base: 'http://127.0.0.1:' + port,
-    reset() { state.requests.length = 0; state.fail = false; state.reply = '모의 응답입니다.'; state.blockModel = ''; },
+    reset() {
+      state.requests.length = 0;
+      state.fail = false;
+      state.failOnce = false;
+      state.reply = '모의 응답입니다.';
+      state.blockModel = '';
+      state.slowOnce = false;
+      state.slowAll = false;
+      state.slowMs = 0;
+    },
     close() { return new Promise((resolve) => server.close(resolve)); }
   };
 }
@@ -157,6 +188,7 @@ async function unitSuite() {
 
   ok(Gemini.API_BASE === 'https://generativelanguage.googleapis.com/v1beta', '기본 주소가 Google 공식 v1beta');
   ok(Gemini.DEFAULT_MODEL === 'gemini-2.5-flash', '기본 모델이 gemini-2.5-flash');
+  ok(Gemini.DEFAULT_TIMEOUT_MS === 35000, '기본 타임아웃이 35초 (2026-12-16 20초→35초)', String(Gemini.DEFAULT_TIMEOUT_MS));
   ok(Gemini.endpoint(Gemini.API_BASE, 'gemini-2.5-flash')
     === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
     '엔드포인트가 generateContent 로 만들어짐');
@@ -204,6 +236,32 @@ async function unitSuite() {
   const swapCall = calls[calls.length - 1];
   ok(swapCall.url.endsWith('/models/gemini-3.5-flash-lite:generateContent'), '요청마다 모델을 바꿀 수 있음', swapCall.url);
   ok(swapped.model === 'gemini-3.5-flash-lite', '응답에 실제로 부른 모델이 담김');
+
+  // 시간 초과는 err.timeout 표시를 달아 올립니다. (서버가 보고 예비 모델로 재시도)
+  const hangClient = Gemini.createClient({
+    apiKey: TEST_KEY,
+    model: MODEL,
+    timeoutMs: 80,
+    fetchImpl: () => new Promise((resolve, reject) => {
+      // AbortSignal.timeout 타이머는 unref 라서, 테스트에서는 직접 늦게 끊긴 오류를 보냅니다.
+      setTimeout(() => {
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'TimeoutError';
+        reject(err);
+      }, 150);
+    })
+  });
+  let timeoutErr = null;
+  try {
+    await hangClient.generate({ messages: [marker] });
+  } catch (err) {
+    timeoutErr = err;
+  }
+  ok(timeoutErr && timeoutErr.timeout === true, '80ms 안에 응답이 없으면 err.timeout 으로 표시해 던짐', timeoutErr && timeoutErr.message);
+  ok(timeoutErr && /시간 초과/.test(timeoutErr.message) && /80ms/.test(timeoutErr.message),
+    '시간 초과 오류 문구에 기다린 시간이 들어감', timeoutErr && timeoutErr.message);
+  ok(Gemini.isTimeoutError(timeoutErr) === true, 'isTimeoutError 가 시간 초과를 가려냄');
+  ok(Gemini.isTimeoutError(new Error('모의 오류')) === false, '일반 오류는 시간 초과로 보지 않음');
 
   // 맥락 12개 제한
   const many = [];
@@ -275,7 +333,8 @@ async function integrationSuite() {
   const ctx = startServer(3321, {
     GEMINI_API_KEY: TEST_KEY,
     GEMINI_API_URL: mock.base + '/v1beta',
-    GEMINI_MODEL: MODEL
+    GEMINI_MODEL: MODEL,
+    GEMINI_TIMEOUT_MS: String(TEST_TIMEOUT_MS)
   });
   const api = makeApi(ctx.base);
 
@@ -294,6 +353,8 @@ async function integrationSuite() {
     ok(gemini && gemini.online === true && gemini.status === '연결됨', '화면에서 연결됨(online) 으로 보임');
     ok(state.office && state.office.gemini && state.office.gemini.enabled === true
       && state.office.gemini.model === MODEL, '/api/state 에 gemini 활성 상태가 노출됨');
+    ok(state.office && state.office.gemini && state.office.gemini.timeoutMs === TEST_TIMEOUT_MS,
+      '/api/state 에 실제로 쓰는 타임아웃이 노출됨 (환경변수 값)', JSON.stringify(state.office && state.office.gemini));
     ok(JSON.stringify(state.meeting && state.meeting.order) === JSON.stringify(['gemini', 'pickle', 'muse']),
       '회의 기본 순서는 제미나이 → 피클AI → 메타 뮤즈 → 엔비디아 → 엑사원 (없는 직원은 빠짐)',
       JSON.stringify(state.meeting && state.meeting.order));
@@ -435,6 +496,46 @@ async function integrationSuite() {
     ok(afterUrls.every((u) => u.includes('/models/gemini-3.5-flash-lite:')),
       '한 번 성공한 모델을 기억해 다음부터 바로 씀', afterUrls.join(' / '));
 
+    /* ---- 9-1) 첫 모델이 느려 시간 초과로 끊겨도 예비 모델로 답함 (2026-12-16 완화) ---- */
+    mock.state.slowOnce = true;
+    mock.state.slowMs = TEST_SLOW_MS;
+    before = await geminiMessageCount(api, 'directive');
+    const slowMark = mock.state.requests.length;
+    r = await post(api, { room: 'directive', sender: 'user', target: 'gemini', text: '느린 모델 테스트', isAgent: false });
+    const slowReply = await waitFor(async () => (await geminiMessageCount(api, 'directive')) > before, 15000, 150);
+    ok(!!slowReply, '첫 모델이 시간 초과로 끊겨도 예비 모델로 답장함', ctx.logs.join('').slice(-400));
+    const slowTried = mock.state.requests.slice(slowMark).map((x) => x.url);
+    ok(slowTried.length === 2, '시간 초과 뒤 예비 모델을 한 번 더 시도함', slowTried.join(' / '));
+    ok(slowTried.length === 2 && slowTried[0] !== slowTried[1], '두 번째 시도는 다른 모델로 감', slowTried.join(' / '));
+    ok(/시간 초과/.test(ctx.logs.join('')) && ctx.logs.join('').includes('다음 모델을 시도합니다'),
+      '시간 초과를 로그에 남기고 예비 모델로 넘어감');
+    r = await api('/api/state');
+    ok(r.json.office.gemini.model === 'gemini-flash-latest',
+      '시간 초과 뒤 답한 예비 모델이 상태에 반영됨', JSON.stringify(r.json.office.gemini));
+
+    /* ---- 9-2) 예비 모델까지 시간 초과면 한 번에서 멈춤 (전체 대기 시간 보호) ---- */
+    mock.state.slowAll = true;
+    mock.state.slowMs = TEST_SLOW_MS;
+    before = await geminiMessageCount(api, 'directive');
+    const allSlowMark = mock.state.requests.length;
+    r = await post(api, { room: 'directive', sender: 'user', target: 'gemini', text: '둘 다 느린 모델 테스트', isAgent: false });
+    const noReply = await waitFor(async () => (await geminiMessageCount(api, 'directive')) > before, 9000, 150);
+    ok(noReply === null, '예비 모델까지 시간 초과면 답을 올리지 않고 그 턴을 포기함');
+    ok(mock.state.requests.length - allSlowMark === 2,
+      '시간 초과 재시도는 한 번까지만 (대기 시간이 무한정 늘지 않음)', String(mock.state.requests.length - allSlowMark));
+    mock.state.slowAll = false;
+
+    /* ---- 9-3) 429(분당 한도)도 예비 모델로 답함 ---- */
+    mock.state.failOnce = true;
+    mock.state.failStatus = 429;
+    before = await geminiMessageCount(api, 'directive');
+    const rateMark = mock.state.requests.length;
+    r = await post(api, { room: 'directive', sender: 'user', target: 'gemini', text: '분당 한도 테스트', isAgent: false });
+    const rateReply = await waitFor(async () => (await geminiMessageCount(api, 'directive')) > before, 10000, 150);
+    ok(!!rateReply, '429(분당 한도)도 예비 모델로 한 번 더 시도해 답장함', ctx.logs.join('').slice(-400));
+    ok(mock.state.requests.length - rateMark === 2, '429 는 예비 모델 한 번 더', String(mock.state.requests.length - rateMark));
+    mock.state.failStatus = 500;
+
     /* ---- 10) Gemini 오류에도 서버는 살아 있음 ---- */
     mock.state.fail = true;
     before = await geminiMessageCount(api, 'directive');
@@ -459,7 +560,8 @@ async function integrationSuite() {
     const ctx2 = startServer(3321, {
       GEMINI_API_KEY: TEST_KEY,
       GEMINI_API_URL: mock.base + '/v1beta',
-      GEMINI_MODEL: MODEL
+      GEMINI_MODEL: MODEL,
+      GEMINI_TIMEOUT_MS: String(TEST_TIMEOUT_MS)
     }, ctx.dataDir);
     try {
       await waitForServer(ctx2.base, ctx2.child, ctx2.logs);

@@ -172,6 +172,7 @@ async function exaoneUnitSuite() {
 
   ok(Exaone.API_BASE === 'https://api.exaone.ai/v1', '기본 주소가 EXAONE API Platform');
   ok(Exaone.DEFAULT_MODEL === 'k-exaone_v2.5', '기본 모델 k-exaone_v2.5');
+  ok(Exaone.DEFAULT_TIMEOUT_MS === 90000, '기본 타임아웃이 90초 (2026-12-16 60초→90초)', String(Exaone.DEFAULT_TIMEOUT_MS));
   ok(Exaone.endpoint(Exaone.API_BASE) === 'https://api.exaone.ai/v1/chat/completions', '엔드포인트가 /chat/completions');
   ok(Exaone.AGENT.id === 'exaone' && Exaone.AGENT.name === '엑사원', '직원 id/이름');
   ok(Exaone.AGENT.role === '한국어 특화 · 실무 다듬기', '직원 역할 문구');
@@ -225,6 +226,28 @@ async function exaoneUnitSuite() {
     await Exaone.createClient({ apiKey: '', fetchImpl: mockFetch }).generate({ chatMessages: [marker] });
   } catch (err) { noKey = err; }
   ok(noKey && /EXAONE_API_KEY/.test(noKey.message), '키가 없으면 부르지 않고 오류');
+
+  // 추론이 길어 시간 초과로 끊기면 err.timeout 을 달아 올립니다. (로그·예비 모델 판단용)
+  const hangClient = Exaone.createClient({
+    apiKey: EXAONE_KEY,
+    timeoutMs: 80,
+    fetchImpl: () => new Promise((resolve, reject) => {
+      // AbortSignal.timeout 타이머는 unref 라서, 테스트에서는 직접 늦게 끊긴 오류를 보냅니다.
+      setTimeout(() => {
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'TimeoutError';
+        reject(err);
+      }, 150);
+    })
+  });
+  let timeoutErr = null;
+  try {
+    await hangClient.generate({ chatMessages: [marker] });
+  } catch (err) { timeoutErr = err; }
+  ok(timeoutErr && timeoutErr.timeout === true && /시간 초과/.test(timeoutErr.message),
+    '80ms 안에 응답이 없으면 err.timeout 으로 표시해 던짐', timeoutErr && timeoutErr.message);
+  ok(Exaone.isTimeoutError(timeoutErr) === true && Exaone.isTimeoutError(new Error('모의 오류')) === false,
+    'isTimeoutError 가 시간 초과만 가려냄');
 }
 
 async function nvidiaUnitSuite() {
@@ -304,6 +327,7 @@ async function integrationSuite() {
     ok(nvidia && nvidia.name === '엔비디아' && nvidia.role === '오픈모델 · 다각도 분석', '엔비디아 이름/역할');
     ok(exaone && exaone.online === true && exaone.status === '연결됨', '엑사원이 연결됨으로 보임');
     ok(st.office.exaone.enabled === true && st.office.exaone.model === 'k-exaone_v2.5', 'office.exaone 상태');
+    ok(st.office.exaone.timeoutMs === 90000, '엑사원은 90초까지 기다림 (2026-12-16 60초→90초)', String(st.office.exaone.timeoutMs));
     ok(st.office.nvidia.enabled === true && st.office.nvidia.model === 'nvidia/nemotron-3-ultra-550b-a55b', 'office.nvidia 상태');
     ok(JSON.stringify(st.meeting.order) === JSON.stringify(['pickle', 'nvidia', 'exaone', 'muse']),
       '회의 기본 순서는 제미나이 → 그록 → 피클AI → 엔비디아 → 엑사원 (없는 직원은 빠지고, 뮤즈는 맨 뒤)',

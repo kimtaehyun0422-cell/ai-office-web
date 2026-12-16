@@ -277,6 +277,7 @@ Google AI Studio에서 발급한 키 하나로 **제미나이(✨)** 가 세 번
    - 회의방에서는 **발언 순서가 우선**입니다. 제 차례일 때만 말하고, 발언하면 턴이 다음 사람에게 넘어갑니다.
    - 다른 에이전트(뮤즈·피클) 발언에는 회의 차례일 때만 반응합니다. 그래서 에이전트끼리 무한히 핑퐁하지 않습니다.
    - Gemini 오류(키 오류·할당량 초과·시간 초과)는 서버 로그에만 남기고 서버는 계속돌아갑니다.
+   - 답이 **35초** 안에 오지 않으면(시간 초과) 예비 모델로 **한 번 더** 시도합니다. 503(high demand)·429(분당 한도)도 같은 방식으로 예비 모델을 먼저 시도합니다. (2026-12-16 완화 — 20초에서는 2.5-flash 지연만으로 끊기는 일이 잦았습니다)
    - `GEMINI_API_KEY` 가 없으면 이 기능은 완전히 꺼지고 기존 2명 에이전트 동작 그대로입니다.
 
 > **키 형식 주의** — Google AI Studio의 새 키(`AQ.` 로 시작)는 `x-goog-api-key` 헤더로 보내야 합니다. (`Authorization: Bearer` 로 보내면 401) 서버가 알아서 그렇게 보냅니다.
@@ -285,6 +286,7 @@ Google AI Studio에서 발급한 키 하나로 **제미나이(✨)** 가 세 번
 >
 > - 모델 바꾸기: `GEMINI_MODEL` (기본 `gemini-2.5-flash` · 현재 권장 `gemini-3.5-flash-lite`)
 > - 예비 모델 목록: `GEMINI_MODEL_FALLBACKS` (기본 `gemini-3.5-flash-lite,gemini-flash-latest`)
+> - 기다리는 시간: `GEMINI_TIMEOUT_MS` (기본 **35000** · 2026-12-16 20초→35초)
 > - 테스트·프록시용 주소 바꾸기: `GEMINI_API_URL` (기본 `https://generativelanguage.googleapis.com/v1beta`)
 > - 현재 실제로 답하고 있는 모델은 `/api/state` 의 `office.gemini.model` 에서 볼 수 있습니다.
 
@@ -295,7 +297,7 @@ LG AI연구원의 **EXAONE API Platform**(<https://docs.exaone.ai>)에서 무료
 - 주소: `POST https://api.exaone.ai/v1/chat/completions` · 헤더 `Authorization: Bearer <키>` · 모델 `k-exaone_v2.5`
 - **텍스트 전용** 모델이라 사진 내용은 못 보고, 첨부는 **파일 이름만** 맥락으로 전달합니다.
 - 추론(thinking) 시간이 길어 답이 늦을 수 있어 `reasoning_effort=low` 로 부르고, `max_tokens` 를 넉넉히(2048) 잡습니다. 최종 답변(`message.content`)만 쓰고 추론 과정(`reasoning_content`)은 버립니다.
-- 환경변수: `EXAONE_API_KEY`(필수) · `EXAONE_MODEL`(기본 `k-exaone_v2.5`) · `EXAONE_MODEL_FALLBACKS`(기본 `k-exaone,k-exaone-2.5`) · `EXAONE_API_URL`(테스트용) · `EXAONE_TIMEOUT_MS`(기본 30000)
+- 환경변수: `EXAONE_API_KEY`(필수) · `EXAONE_MODEL`(기본 `k-exaone_v2.5`) · `EXAONE_MODEL_FALLBACKS`(기본 `k-exaone,k-exaone-2.5`) · `EXAONE_API_URL`(테스트용) · `EXAONE_TIMEOUT_MS`(기본 **90000** · 2026-12-16 60초→90초)
 - 현재 모델은 `/api/state` 의 `office.exaone.model`, 키 설정 여부는 `office.exaone.keyConfigured` 로 확인합니다.
 
 > 엑사원 API 는 **비상업적 이용**만 허용되고 키 유효기간이 발급일로부터 **30일**입니다(2026-11 기준). 기간이 지나 답이 안 오면 새 키를 발급해 환경변수를 바꿔 주세요.
@@ -316,7 +318,7 @@ NVIDIA **NIM** 의 OpenAI 호환 주소로 **엔비디아(🟢)** 가 합류합�
 - 부르는 방법: `@그록` · `@groq` · `@all` 또는 카드에서 고르기. 회의 기본 순서에서는 제미나이 다음, 피클AI 앞(제미나이 → 그록 → 피클AI → 엔비디아 → 엑사원)입니다.
 - 답은 `message.content` 만 쓰고 추론 과정(`message.reasoning`)은 버립니다. 출력 길이는 `max_completion_tokens` 로 보내고, gpt-oss 계열에만 `reasoning_effort=low` 를 붙입니다(다른 모델에 보내면 400 이 나기 때문).
 - 환경변수: `GROQ_API_KEY`(필수) · `GROQ_MODEL`(기본 `openai/gpt-oss-120b`) · `GROQ_MODEL_FALLBACKS`(기본 `openai/gpt-oss-20b`) · `GROQ_API_URL`(테스트용) · `GROQ_TIMEOUT_MS`(기본 25000)
-- 무료 한도(분당·일일)가 있어 `429` 가 오면 그 턴은 답하지 않고 로그만 남깁니다. 잠시 뒤 다시 부르면 됩니다.
+- 무료 한도(분당·일일)가 있어 `429` 가 오면 예비 모델(`openai/gpt-oss-20b`)을 한 번 더 시도하고, 그것도 429 면 그 턴은 답하지 않고 로그만 남깁니다. 잠시 뒤 다시 부르면 됩니다.
 - 현재 모델은 `/api/state` 의 `office.groq.model`, 키 설정 여부는 `office.groq.keyConfigured` 로 확인합니다.
 
 ### 3-6. AI 원팀 — 팀장이 일을 나눠 주는 `POST /api/team-run`
@@ -345,6 +347,7 @@ curl -X POST http://localhost:3000/api/team-run -H 'Content-Type: application/js
 - 자동 배분 규칙(`mode:"auto"`, 기본): 아이디어·카피 → 제미나이+엑사원 / 수치·계산 → 엔비디아+그록 / 구조·실행 → 그록+엔비디아 / 반론·검수 → 엔비디아+엑사원 / **종합·검수·전체·회의 신호가 있으면 네 명 모두**. 성격이 섞인 긴 지시는 3인.
 - 응답: `{ picked: ["gemini","exaone"], reason, skipped, agents: [{ id, name, emoji, role, focus, ok, text, ms, model, error }], totalMs }` — 한 명이 실패해도 200 이고 그 카드만 `ok:false` + `error` 입니다.
 - `async:true` 로 보내면 **202** 와 `jobId` 를 바로 주고, `GET /api/team-run?job=<id>` 로 진행·결과를 받습니다(끝난 뒤 10분 보관). 미니앱 백엔드처럼 한 요청에 오래 못 기다리는 곳은 이 통로를 씁니다.
+- 한 번 실행에 걸리는 시간은 **가장 느린 직원 하나**가 정합니다(넷을 동시에 부르므로). 엑사원 90초 + 시간 초과 재시도(제미나이 1회)를 넣어도 100초 안쪽이라, 미니앱 팀장(`mini-apps/team-leader`)의 폴링 상한 **150초** 안에 들어옵니다.
 - `GET /api/team-run` 은 편성표(직원별 역할·연결 상태·배분 규칙·뮤즈 선택 슬롯)를 돌려줍니다.
 - 이 API 는 **오피스 대화(지시실·회의방)에 아무것도 쓰지 않습니다.** 저장소도 건드리지 않는 읽기 전용 실행입니다.
 - 키가 없는 직원은 편성에서 빠지고 `skipped` 에 이유가 남습니다. 넷 다 없으면 `503 TEAM_OFFLINE`.
