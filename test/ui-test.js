@@ -164,7 +164,7 @@ function staticSuite() {
   ok(/durationMinutes/.test(app), '회의 시작 요청이 durationMinutes 를 보냄');
 
   ok(/styles\.css\?v=18/.test(html), 'styles.css 캐시 버스터 v=18');
-  ok(/app\.js\?v=18/.test(html), 'app.js 캐시 버스터 v=18');
+  ok(/app\.js\?v=19/.test(html), 'app.js 캐시 버스터 v=19');
   ok(/mentions\.js\?v=14/.test(html), 'mentions.js 캐시 버스터 v=14');
   ok(/viewport/.test(html) && /width=device-width/.test(html), '모바일 viewport 설정');
   ok(/board-body/.test(html) && /aria-expanded/.test(html), '분담판이 접이식(aria-expanded)으로 만들어짐');
@@ -234,6 +234,11 @@ async function domSuite(base) {
   const doc = window.document;
   const $ = (sel) => doc.querySelector(sel);
   const $$ = (sel) => Array.from(doc.querySelectorAll(sel));
+  const apiPost = (p, body) => fetch(base + p, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body)
+  });
 
   try {
     const ready = await waitFor(() => $('#directiveTarget option'), 8000);
@@ -280,6 +285,25 @@ async function domSuite(base) {
     const sentMsg = await waitFor(() => $$('#topicChat .msg').length > 0, 6000);
     ok(!!sentMsg, '작업방에 메시지가 그려짐');
     ok(!!$('#topicLink'), '방 링크 복사 버튼이 있음');
+
+    // 작업방 회의: 시작해 둔 안건이 종료 버튼을 누르면 비워짐
+    const topicId = new URLSearchParams(window.location.search).get('room');
+    $('#topicAgenda').value = '작업방 회의 안건';
+    $('#topicAgenda').dispatchEvent(new window.Event('input', { bubbles: true }));
+    $('#topicMeetingToggle').click();
+    const topicStarted = await waitFor(async () => {
+      const s4 = await (await fetch(base + '/api/state')).json();
+      const mt4 = (s4.meetingsByRoom || {})[topicId] || {};
+      return mt4.active === true && mt4.agenda === '작업방 회의 안건'
+        && $('#topicMeetingBar').classList.contains('live')
+        && $('#topicMeetingToggle').disabled === false;
+    }, 6000);
+    ok(!!topicStarted, '작업방에서 적은 안건으로 회의가 시작됨');
+    ok($('#topicAgenda').value === '작업방 회의 안건', '작업방 회의 중에는 적은 안건이 보임', $('#topicAgenda').value);
+    $('#topicMeetingToggle').click();
+    const topicCleared = await waitFor(() => $('#topicAgenda').value === ''
+      && !$('#topicMeetingBar').classList.contains('live'), 6000);
+    ok(!!topicCleared, '작업방 회의를 종료하면 안건 입력칸이 빈칸으로 초기화됨', JSON.stringify($('#topicAgenda').value));
 
     // 방 이름 바꾸기
     $('#roomTabsExtra .tab-menu').click();
@@ -329,14 +353,26 @@ async function domSuite(base) {
     ok(!!deleted, '작업방을 지우면 탭에서 사라짐');
     ok($('#panel-directive').hidden === false, '방을 지우면 비서실 지시로 돌아옴');
 
+    // 회의에는 보이는 직원이 2명 이상 필요하므로, 숨겼던 직원을 다시 보이게 합니다.
+    // (API 키 없이 두 명뿐인 환경에서도 회의 시작 검사를 할 수 있게)
+    const stNow = await (await fetch(base + '/api/state')).json();
+    const hiddenNow = ((stNow.office.settings.hiddenAgents) || [])[0];
+    if (hiddenNow) {
+      await fetch(base + '/api/agents', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: hiddenNow, hidden: false })
+      });
+      await waitFor(async () => {
+        const s5 = await (await fetch(base + '/api/state')).json();
+        return (s5.office.settings.hiddenAgents || []).length === 0;
+      }, 5000);
+      await sleep(300);
+    }
+
     // 회의 최대 턴: 지난 회의의 값이 아니라 지금 고른 값을 보여 줌
     const st = await (await fetch(base + '/api/state')).json();
     const agentIds = (st.agents || []).map((a) => a.id);
-    const apiPost = (p, body) => fetch(base + p, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body)
-    });
     let mr = await apiPost('/api/meeting', { action: 'start', room: 'chat', maxTurns: 8, order: agentIds });
     ok(mr.status === 200, '8턴 회의를 API 로 시작함 (지난 회의 값)');
     mr = await apiPost('/api/meeting', { action: 'stop', room: 'chat' });
@@ -425,12 +461,42 @@ async function domSuite(base) {
         && mt2.agenda === '화면 테스트 안건';
     }, 8000);
     ok(!!startedWithChoice, '회의 시작을 누르면 고른 30회 · 60분과 적은 안건으로 회의가 열림');
+    await waitFor(() => $('#chatMeetingBar').classList.contains('live')
+      && $('#chatMeetingToggle').disabled === false, 6000);
+    ok($('#chatAgenda').value === '화면 테스트 안건' && $('#chatAgenda').disabled === true,
+      '회의 중에는 진행 중인 회의 안건이 입력칸에 보임', $('#chatAgenda').value);
+
+    // ① 수동 종료: 종료 버튼을 누르면 안건 입력칸이 비워짐
+    $('#chatMeetingToggle').click();
+    const clearedByStop = await waitFor(() => $('#chatAgenda').value === ''
+      && !$('#chatMeetingBar').classList.contains('live'), 6000);
+    ok(!!clearedByStop, '회의 종료 버튼을 누르면 안건 입력칸이 빈칸으로 초기화됨', JSON.stringify($('#chatAgenda').value));
+
+    // ② 대기 중 폴링: 다음 회의 안건을 적어 두면 폴링이 돌아도 지워지지 않음
+    $('#chatAgenda').value = '다음 회의 안건';
+    $('#chatAgenda').dispatchEvent(new window.Event('input', { bubbles: true }));
+    await sleep(5600);
+    ok($('#chatAgenda').value === '다음 회의 안건' && $('#chatAgenda').disabled === false,
+      '대기 중에는 적어 둔 다음 안건이 폴링에 지워지지 않음', JSON.stringify($('#chatAgenda').value));
+
+    // ③ 서버 쪽 자동 종료(턴/시간 만료) → 폴링만으로 안건 입력칸이 비워짐
+    $('#chatMeetingToggle').click();
+    const secondStarted = await waitFor(async () => {
+      const s3 = await (await fetch(base + '/api/state')).json();
+      return (((s3.meetingsByRoom || {}).chat || {}).active === true)
+        && $('#chatMeetingBar').classList.contains('live')
+        && $('#chatMeetingToggle').disabled === false;
+    }, 6000);
+    ok(!!secondStarted, '적어 둔 다음 안건으로 회의가 다시 시작됨');
     await apiPost('/api/meeting', { action: 'stop', room: 'chat' });
-    await sleep(300);
+    const clearedByPoll = await waitFor(() => $('#chatAgenda').value === ''
+      && !$('#chatMeetingBar').classList.contains('live'), 12000);
+    ok(!!clearedByPoll, '회의가 서버에서 자동 종료되면 폴링만으로 안건 입력칸이 비워짐', JSON.stringify($('#chatAgenda').value));
 
     // 회의록 탭: 방금 연 회의가 카드로 남고, 누르면 발언이 펼쳐짐
     $('#tab-minutes').click();
-    const minuteCard = await waitFor(() => $$('#minutesList .minute-card')[0], 8000);
+    const minuteCard = await waitFor(() => $$('#minutesList .minute-card')
+      .find((c) => /화면 테스트 안건/.test(c.textContent || '')), 8000);
     ok(!!minuteCard, '회의록 탭에 회의 카드가 그려짐');
     ok(/화면 테스트 안건/.test((minuteCard || {}).textContent || ''), '카드에 적어 둔 안건이 보임',
       ((minuteCard || {}).textContent || '').slice(0, 80));
@@ -465,7 +531,7 @@ async function domSuite(base) {
     await waitForServer(ctx.base, ctx.child, ctx.logs);
     let r = await fetch(ctx.base + '/');
     const html = await r.text();
-    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=18'), '서버가 새 화면을 내려줌');
+    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=19'), '서버가 새 화면을 내려줌');
     await domSuite(ctx.base);
   } catch (err) {
     failed += 1;

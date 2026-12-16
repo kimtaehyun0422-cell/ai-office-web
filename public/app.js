@@ -46,6 +46,7 @@ const S = {
   turnChoice: {},
   durationChoice: {},
   agendaDraft: {},
+  meetingActive: {},
   fold: {},
   meetingsLog: [],
   meetingsLoadedAt: 0,
@@ -707,7 +708,11 @@ async function loadMessages(room) {
     const list = data.messages || [];
     const first = !S.primed[room];
     S.msgs[room] = list;
-    if (data.meeting) S.meetings[room] = data.meeting;
+    if (data.meeting) {
+      S.meetings[room] = data.meeting;
+      const rec = roomById(room);
+      if (rec) rec.meeting = data.meeting;
+    }
     collectForNotifications(room, list, first);
     S.primed[room] = true;
     renderMessages(room);
@@ -1264,11 +1269,25 @@ function emptyState(room) {
   return wrap;
 }
 
+// 회의가 끝나면(진행 중 → 종료) 그 방에 적어 둔 회의 안건을 비웁니다.
+function clearAgendaDraft(room) {
+  S.agendaDraft[room] = '';
+  // 작업방 입력칸은 지금 보고 있는 작업방 하나를 같이 쓰므로, 보고 있지 않은 방이면 값만 비웁니다.
+  if (roomOfKind(panelKind(room)) !== room) return;
+  const u = ui(room);
+  if (u && u.agenda) u.agenda.value = '';
+}
+
 function renderMeetingBar(room) {
   const u = ui(room);
   if (!u || !u.meetingBar) return;
   const meeting = meetingOf(room);
   const active = !!meeting.active;
+
+  // 회의가 진행 중(true)에서 막 끝난(false) 순간에만 안건을 비웁니다.
+  // 대기 중 폴링에서는 사용자가 다음 회의 안건을 적고 있어도 지우지 않습니다.
+  if (S.meetingActive[room] === true && !active) clearAgendaDraft(room);
+  S.meetingActive[room] = active;
 
   // 회의 시작 영역을 접으면 채팅이 그만큼 넓어집니다. (상태 줄은 그대로 남김)
   const open = foldOf(room);
@@ -1304,10 +1323,13 @@ function renderMeetingBar(room) {
     u.turnPick.disabled = active;
     u.turnPick.setAttribute('aria-label', '최대 발언 수 ' + turnLabel(shownTurns) + ' · 눌러서 바꾸기');
   }
-  if (u.agenda && document.activeElement !== u.agenda) {
-    const draft = S.agendaDraft[room];
-    u.agenda.value = typeof draft === 'string' ? draft : (meeting.agenda || '');
+  if (u.agenda) {
     u.agenda.disabled = active;
+    if (document.activeElement !== u.agenda) {
+      const draft = S.agendaDraft[room];
+      // 진행 중에만 서버에 적힌 회의 안건을 보여 주고, 대기 중에는 새로 적은 초안만 보여 줍니다.
+      u.agenda.value = typeof draft === 'string' ? draft : (active ? (meeting.agenda || '') : '');
+    }
   }
 
   u.meetingBar.classList.toggle('live', active);
@@ -1736,6 +1758,8 @@ async function toggleMeeting(room) {
   try {
     if (meeting.active) {
       await api('/api/meeting', { method: 'POST', body: JSON.stringify({ action: 'stop', room }) });
+      S.meetingActive[room] = false;
+      clearAgendaDraft(room);
       toast('회의를 종료했어요.');
     } else {
       const maxTurns = snapTurns((u.maxTurns && Number(u.maxTurns.value)) || 5);
