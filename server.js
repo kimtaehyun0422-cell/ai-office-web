@@ -2083,6 +2083,16 @@ async function handle(req, res) {
     return fail(res, 405, 'METHOD_NOT_ALLOWED', 'GET, PUT 만 사용할 수 있습니다.');
   }
 
+  /* ---- AI 원팀 (팀장 자동 배분) ---- */
+
+  if (pathname === '/api/team-run' && (method === 'GET' || method === 'HEAD')) {
+    return getTeamRun(req, res, url);
+  }
+
+  if (pathname === '/api/team-run' && method === 'POST') {
+    return postTeamRun(req, res);
+  }
+
   /* ---- 대화 백업 / 복구 ---- */
 
   if (pathname === '/api/backup' && (method === 'GET' || method === 'HEAD')) {
@@ -2969,6 +2979,471 @@ async function postRestore(req, res) {
   });
 }
 
+/* --------------------------- AI 원팀 (/api/team-run) --------------------------- */
+/*
+ * 댕댕 팀장이 일 하나를 받아 성격에 맞는 직원 2~3명(또는 전원)에게
+ * 같은 지시를 각자의 역할 프롬프트로 나눠 주고, 답을 모아 돌려줍니다.
+ *
+ *   POST /api/team-run  { task, agents?, mode?: 'auto' | 'all', async? }
+ *   GET  /api/team-run            편성표(역할·연결 상태·배분 규칙)
+ *   GET  /api/team-run?job=<id>   비동기 실행의 진행/결과
+ *
+ * async:true 로 부르면 바로 jobId 를 주고, 결과는 GET 으로 받습니다.
+ * (미니앱 백엔드는 한 요청에 10초밖에 못 기다리기 때문에 이 통로를 씁니다.)
+ * 오피스 대화(지시실·회의방)에는 아무것도 쓰지 않습니다.
+ */
+
+const TEAM_TASK_MAX = 2000;
+const TEAM_PICK_MAX = 3;
+const TEAM_REPLY_MAX = 1500;
+const TEAM_JOB_TTL_MS = 10 * 60 * 1000;
+const TEAM_JOB_MAX = 20;
+const TEAM_WORKER_IDS = ['gemini', 'exaone', 'groq', 'nvidia'];
+
+// 직원별 몫(역할 프롬프트). 역할 이름은 미니앱 역할표와 같은 말을 씁니다.
+const TEAM_MEMBER = {
+  gemini: {
+    emoji: '✨',
+    role: '아이디어 · 카피',
+    focus: '새 각도, 이름·문구·콘텐츠 초안',
+    temperature: 0.85,
+    brief: [
+      '[네 몫] 아이디어와 카피.',
+      '- 첫 줄에 네 결론 한 줄.',
+      '- 이어서 서로 다른 방향의 초안 2~3개를 "안 1 / 안 2 / 안 3" 처럼, 실제로 붙여 쓸 수 있는 문장으로.',
+      '- 뻔한 일반론 대신 이 사람의 상황(가게·가족·일정)에 붙는 구체적인 안.',
+      '- 8줄 안으로 짧게.'
+    ].join('\n')
+  },
+  exaone: {
+    emoji: '🇰🇷',
+    role: '한국어 감각 · 실행 문장',
+    focus: '손님·거래처에 그대로 보낼 말, 말투 다듬기',
+    temperature: 0.7,
+    brief: [
+      '[네 몫] 한국어 감각과 실행 문장.',
+      '- 첫 줄에 네 결론 한 줄.',
+      '- 이어서 그대로 복사해 쓸 수 있는 문장 2~3개(문자·공지·메뉴 설명·답장 등).',
+      '- 번역투와 과한 말투를 걷어내고, 이 사람이 평소 쓰는 말투에 맞춘다.',
+      '- 8줄 안으로 짧게.'
+    ].join('\n')
+  },
+  groq: {
+    emoji: '⚡',
+    role: '구조 · 속도',
+    focus: '요점 3줄, 실행 순서, 체크리스트',
+    temperature: 0.5,
+    brief: [
+      '[네 몫] 구조와 속도.',
+      '- 첫 줄에 네 결론 한 줄.',
+      '- 이어서 "1) 2) 3)" 실행 순서나 체크리스트 3~5개, 각 한 줄.',
+      '- 오늘 할 일과 나중에 할 일을 구분한다.',
+      '- 8줄 안으로 짧게.'
+    ].join('\n')
+  },
+  nvidia: {
+    emoji: '🧠',
+    role: '수치 · 논리 검증',
+    focus: '계산, 빠진 변수, 리스크와 반론',
+    temperature: 0.4,
+    brief: [
+      '[네 몫] 수치와 논리 검증.',
+      '- 첫 줄에 네 결론 한 줄(맞다 / 틀리다 / 조건부).',
+      '- 이어서 숫자 계산, 빠진 변수, 위험한 가정, 반론 2~3개.',
+      '- 확인이 필요한 값은 "확인 필요: ..." 한 줄로 적는다.',
+      '- 8줄 안으로 짧게.'
+    ].join('\n')
+  }
+};
+
+// 일의 성격별 배분 규칙(키워드 점수). 미니앱의 프리셋 칩과 짝을 이룹니다.
+const TEAM_LANES = [
+  {
+    id: 'idea',
+    label: '아이디어 · 카피',
+    agents: ['gemini', 'exaone'],
+    keywords: ['아이디어', '카피', '문구', '이름', '제목', '슬로건', '홍보', '광고', '콘텐츠', '인스타', '블로그', '메뉴', '이벤트', '디자인', '감성', '기획', '소개', '배너', '캠페인', '썸네일', '스토리', '브랜드', '카드뉴스', '문장', '말투', '간판', '전단', '리뷰', '사진', '영상']
+  },
+  {
+    id: 'build',
+    label: '구조 · 실행',
+    agents: ['groq', 'nvidia'],
+    keywords: ['정리', '요약', '목록', '순서', '체크리스트', '계획', '일정', '단계', '구조', '코드', '개발', '버그', '오류', '구현', '앱', 'api', 'html', 'css', '스크립트', '배포', '문서', '보고서', '만들', '고쳐', '수정', '자동화', '서버', '테스트', '준비']
+  },
+  {
+    id: 'number',
+    label: '수치 · 계산',
+    agents: ['nvidia', 'groq'],
+    keywords: ['수치', '계산', '정산', '매출', '원가', '마진', '수수료', '예산', '견적', '비용', '퍼센트', '통계', '데이터', '표', '엑셀', '시트', '손익', '가격', '세금', '이자', '할인', '단가', '얼마']
+  },
+  {
+    id: 'critique',
+    label: '반론 · 검수',
+    agents: ['nvidia', 'exaone'],
+    keywords: ['반론', '허점', '리스크', '문제점', '검토', '비교', '검수', '판단', '위험', '대안', '전략', '결정', '괜찮', '맞나', '틀린', '확인', '점검']
+  },
+  {
+    id: 'all',
+    label: '전체 투입',
+    agents: ['gemini', 'exaone', 'groq', 'nvidia'],
+    keywords: ['전체', '모두', '전원', '종합', '총정리', '다각도', '4명', '네 명', '회의']
+  }
+];
+
+const teamJobs = new Map();
+
+function teamAuto(id) {
+  const auto = autoAgentById(id);
+  return auto && TEAM_WORKER_IDS.indexOf(auto.id) >= 0 ? auto : null;
+}
+
+function teamMemberView(autoOrId) {
+  const auto = typeof autoOrId === 'string' ? teamAuto(autoOrId) : autoOrId;
+  const id = auto ? auto.id : String(autoOrId || '');
+  const meta = TEAM_MEMBER[id] || {};
+  const agent = auto ? autoStaffAgent(auto) : null;
+  const base = (auto && auto.module && auto.module.AGENT) || {};
+  return {
+    id,
+    name: (agent && agent.name) || base.name || id,
+    emoji: (agent && agent.emoji) || base.emoji || meta.emoji || '🤖',
+    role: meta.role || (agent && agent.role) || '',
+    focus: meta.focus || '',
+    model: auto ? String(auto.activeModel || auto.configuredModel || '') : '',
+    connected: !!(auto && auto.enabled && auto.client && agent)
+  };
+}
+
+function teamRosterView() {
+  return TEAM_WORKER_IDS.map((id) => teamMemberView(id));
+}
+
+// 일의 성격 점수 (키워드가 나올 때마다 1점)
+function teamLaneScores(task) {
+  const text = String(task || '').toLowerCase();
+  return TEAM_LANES.map((lane) => {
+    let score = 0;
+    const hits = [];
+    for (const kw of lane.keywords) {
+      if (text.indexOf(String(kw).toLowerCase()) >= 0) {
+        score += 1;
+        hits.push(kw);
+      }
+    }
+    return { id: lane.id, label: lane.label, agents: lane.agents.slice(), score, hits };
+  });
+}
+
+// 자동 배분: 성격이 뚜렷하면 그 두 사람, 두 성격이 섞였거나 길면 세 사람, 종합·검수면 네 사람.
+function pickTeam(task, mode) {
+  if (mode === 'all') {
+    return { ids: TEAM_WORKER_IDS.slice(), reason: '전체 투입 — 네 명이 같은 지시를 각자 역할로 풉니다.' };
+  }
+  const lanes = teamLaneScores(task);
+  const allLane = lanes.find((l) => l.id === 'all');
+  if (allLane && allLane.score > 0) {
+    return {
+      ids: TEAM_WORKER_IDS.slice(),
+      reason: '종합·검수 신호(' + allLane.hits.slice(0, 3).join('·') + ')가 보여 네 명 모두 투입합니다.'
+    };
+  }
+  const ranked = lanes.filter((l) => l.id !== 'all').sort((a, b) => b.score - a.score);
+  const first = ranked[0];
+  const second = ranked[1];
+  if (!first || first.score === 0) {
+    return { ids: ['gemini', 'groq'], reason: '성격이 뚜렷하지 않아 기본 2인 편성(아이디어 + 구조)으로 갑니다.' };
+  }
+  const ids = first.agents.slice();
+  const longTask = String(task || '').trim().length >= 80;
+  let addedFrom = null;
+  if (second && second.score > 0 && (longTask || second.score * 2 >= first.score)) {
+    // 두 번째 성격의 직원이 이미 들어 있으면, 그다음 성격에서 한 명 더 찾습니다.
+    for (const lane of ranked.slice(1)) {
+      if (!lane || lane.score <= 0) continue;
+      const extra = lane.agents.find((id) => ids.indexOf(id) < 0);
+      if (extra) {
+        ids.push(extra);
+        addedFrom = lane;
+        break;
+      }
+    }
+  }
+  const picked = ids.filter((id, i, arr) => arr.indexOf(id) === i).slice(0, TEAM_PICK_MAX);
+  const laneLabel = first.label + (addedFrom ? ' + ' + addedFrom.label : '');
+  const hitNote = first.hits.concat(addedFrom ? addedFrom.hits : []).slice(0, 3).join('·');
+  return {
+    ids: picked,
+    reason: '"' + laneLabel + '" 성격으로 판단했습니다' + (hitNote ? ' (' + hitNote + ')' : '') + '.'
+  };
+}
+
+function teamSystemPrompt(auto) {
+  const meta = TEAM_MEMBER[auto.id] || {};
+  const parts = [auto.module.SYSTEM_PROMPT];
+  const nick = userNickname();
+  if (nick && nick !== DEFAULT_NICKNAME) parts.push('사용자를 부를 때는 "' + nick + '"이라고 부른다.');
+  parts.push('[원팀 편성] 너는 오늘 "' + (meta.role || auto.label) + '" 담당이다.\n' + (meta.brief || ''));
+  parts.push('[규칙] 인사·자기소개·다른 직원에게 말 거는 것 없이 네 몫의 답만 쓴다. 다른 직원 몫까지 대신하지 않는다. 회의를 새로 열지 않는다. 확실하지 않은 값은 지어내지 말고 "확인 필요"로 적는다.');
+  return parts.join('\n\n');
+}
+
+function teamRequestFor(auto, task) {
+  const meta = TEAM_MEMBER[auto.id] || {};
+  const turn = {
+    room: 'team',
+    sender: 'user',
+    senderName: userNickname(),
+    isAgent: false,
+    text: task
+  };
+  const instruction = '위 지시를 네 담당 역할로만 지금 답해 줘. 한국어, 6~10줄, 결론 먼저.';
+  const temperature = Number.isFinite(Number(meta.temperature)) ? Number(meta.temperature) : 0.6;
+  const systemPrompt = teamSystemPrompt(auto);
+  if (auto.format === 'gemini') {
+    return {
+      contents: auto.module.appendInstruction(auto.module.buildContents([turn], { limit: 1 }), instruction),
+      systemPrompt,
+      temperature,
+      maxOutputTokens: 1024
+    };
+  }
+  return {
+    chatMessages: [turn],
+    instruction,
+    systemPrompt,
+    temperature,
+    maxOutputTokens: 1024
+  };
+}
+
+function teamPendingView(auto) {
+  return Object.assign(teamMemberView(auto), { ok: null, status: 'running', text: '', ms: null, error: null });
+}
+
+function teamFailureView(auto, message, ms) {
+  return Object.assign(teamMemberView(auto), {
+    ok: false,
+    status: 'error',
+    text: '',
+    ms: Number.isFinite(Number(ms)) ? Number(ms) : null,
+    error: String(message || '답을 받지 못했습니다.').slice(0, 300)
+  });
+}
+
+// 직원 한 명 호출 — 실패해도 던지지 않고 결과 카드로 돌려줍니다.
+async function runTeamMember(auto, task) {
+  const started = nowMs();
+  try {
+    const result = await generateWithFallback(auto, teamRequestFor(auto, task));
+    const text = String(result && result.text ? result.text : '').trim().slice(0, TEAM_REPLY_MAX);
+    const ms = nowMs() - started;
+    if (!text) return teamFailureView(auto, '답이 비어 있습니다. 잠시 뒤 다시 시도해 주세요.', ms);
+    return Object.assign(teamMemberView(auto), {
+      ok: true,
+      status: 'done',
+      text,
+      ms,
+      model: (result && result.model) || auto.activeModel || auto.configuredModel || '',
+      error: null
+    });
+  } catch (err) {
+    const ms = nowMs() - started;
+    const message = err && err.message ? err.message : String(err || '알 수 없는 오류');
+    console.warn('[AI 오피스] 원팀 ' + auto.label + ' 실패: ' + message);
+    return teamFailureView(auto, message, ms);
+  }
+}
+
+function teamJobExpired(job) {
+  return !job || (job.finishedAtMs && nowMs() - job.finishedAtMs > TEAM_JOB_TTL_MS);
+}
+
+function purgeTeamJobs() {
+  for (const [id, job] of teamJobs) {
+    if (teamJobExpired(job)) teamJobs.delete(id);
+  }
+  while (teamJobs.size > TEAM_JOB_MAX) {
+    const oldest = teamJobs.keys().next();
+    if (oldest.done) break;
+    teamJobs.delete(oldest.value);
+  }
+}
+
+function teamJobView(job) {
+  const agents = job.members.map((auto, i) => job.entries[i] || teamPendingView(auto));
+  return {
+    ok: true,
+    jobId: job.id,
+    status: job.status,
+    task: job.task,
+    mode: job.mode,
+    picked: job.members.map((a) => a.id),
+    reason: job.reason,
+    skipped: job.skipped,
+    agents,
+    totalMs: job.totalMs || null,
+    elapsedMs: nowMs() - job.startedMs,
+    at: job.at
+  };
+}
+
+async function runTeamJob(job) {
+  const started = nowMs();
+  await Promise.allSettled(job.members.map((auto, i) => runTeamMember(auto, job.task).then((entry) => {
+    job.entries[i] = entry;
+    return entry;
+  })));
+  job.entries = job.members.map((auto, i) => job.entries[i] || teamFailureView(auto, '끝까지 답하지 못했습니다.', null));
+  job.totalMs = nowMs() - started;
+  job.status = 'done';
+  job.finishedAtMs = nowMs();
+  const okCount = job.entries.filter((e) => e.ok).length;
+  console.log('[AI 오피스] 원팀 실행 ' + job.id + ' — ' + job.members.map((a) => a.id).join('+') + ' · 성공 ' + okCount + '/' + job.entries.length + ' · ' + job.totalMs + 'ms');
+}
+
+function startTeamJob(task, mode, picked, reason, skipped) {
+  purgeTeamJobs();
+  const job = {
+    id: crypto.randomBytes(6).toString('hex'),
+    task,
+    mode,
+    reason,
+    skipped: skipped || [],
+    members: picked,
+    entries: new Array(picked.length).fill(null),
+    status: 'running',
+    startedMs: nowMs(),
+    finishedAtMs: null,
+    totalMs: null,
+    at: nowIso()
+  };
+  teamJobs.set(job.id, job);
+  runTeamJob(job).catch((err) => {
+    job.status = 'done';
+    job.finishedAtMs = nowMs();
+    console.error('[AI 오피스] 원팀 실행 오류:', err && err.message ? err.message : err);
+  });
+  return job;
+}
+
+function teamOfflineNote() {
+  return TEAM_WORKER_IDS
+    .filter((id) => { const a = teamAuto(id); return a && !(a.enabled && a.client); })
+    .map((id) => teamMemberView(id).name + '(' + autoKeyEnvName(id) + ' 필요)');
+}
+
+async function postTeamRun(req, res) {
+  const body = await readJsonBody(req, 32 * 1024);
+  const rawTask = body.task !== undefined ? body.task : body.text;
+  const task = String(rawTask === undefined || rawTask === null ? '' : rawTask).trim();
+  if (!task) return fail(res, 400, 'NO_TASK', 'task 에 시킬 일을 적어 주세요.');
+  if (task.length > TEAM_TASK_MAX) {
+    return fail(res, 400, 'TASK_TOO_LONG', 'task 는 ' + TEAM_TASK_MAX + '자까지입니다.');
+  }
+
+  const mode = body.mode === 'all' ? 'all' : 'auto';
+  const wantsAsync = body.async === true || body.async === '1' || body.async === 'true';
+
+  let requestedIds = null;
+  if (Array.isArray(body.agents)) {
+    const wanted = body.agents.map((a) => String(a || '').trim().toLowerCase()).filter(Boolean);
+    const unknown = wanted.filter((id) => TEAM_WORKER_IDS.indexOf(id) < 0 && id !== 'muse' && id !== 'pickle');
+    if (unknown.length) {
+      return fail(res, 400, 'UNKNOWN_AGENT', '모르는 직원입니다: ' + unknown.join(', '), { agents: TEAM_WORKER_IDS });
+    }
+    if (wanted.indexOf('pickle') >= 0) {
+      return fail(res, 400, 'LEADER_NOT_WORKER', '피클AI(댕댕)는 배분하는 팀장이라 투입 대상이 아닙니다.', { agents: TEAM_WORKER_IDS });
+    }
+    requestedIds = wanted.filter((id) => TEAM_WORKER_IDS.indexOf(id) >= 0)
+      .filter((id, i, arr) => arr.indexOf(id) === i);
+    if (!requestedIds.length) requestedIds = null;
+  }
+
+  const plan = requestedIds
+    ? { ids: requestedIds.slice(0, TEAM_WORKER_IDS.length), reason: '지정한 직원으로 편성했습니다.' }
+    : pickTeam(task, mode);
+  const skipped = [];
+  if (Array.isArray(body.agents) && body.agents.map((a) => String(a).toLowerCase()).indexOf('muse') >= 0) {
+    skipped.push({ id: 'muse', name: '메타 뮤즈', reason: '외부에 있는 봇이라 서버가 직접 부를 수 없습니다. 오피스에서 @뮤즈로 부르면 됩니다.' });
+  }
+
+  const picked = [];
+  for (const id of plan.ids) {
+    const auto = teamAuto(id);
+    if (!auto) continue;
+    if (!auto.enabled || !auto.client) {
+      skipped.push({ id, name: teamMemberView(auto).name, reason: autoKeyEnvName(id) + ' 가 없어 연결되지 않았습니다.' });
+      continue;
+    }
+    if (!autoStaffAgent(auto)) {
+      skipped.push({ id, name: teamMemberView(auto).name, reason: '오피스 직원 목록에 없습니다. (숨김 처리 여부를 확인하세요)' });
+      continue;
+    }
+    picked.push(auto);
+  }
+
+  if (!picked.length) {
+    return fail(res, 503, 'TEAM_OFFLINE', '부를 수 있는 직원이 없습니다. Render 환경변수에 API 키를 넣어 주세요: ' + (teamOfflineNote().join(', ') || '없음'), {
+      roster: teamRosterView()
+    });
+  }
+
+  if (wantsAsync) {
+    const job = startTeamJob(task, mode, picked, plan.reason, skipped);
+    return sendJson(res, 202, Object.assign(teamJobView(job), {
+      poll: '/api/team-run?job=' + job.id,
+      waited: false
+    }));
+  }
+
+  const started = nowMs();
+  const entries = await Promise.all(picked.map((auto) => runTeamMember(auto, task)));
+  const totalMs = nowMs() - started;
+  return sendJson(res, 200, {
+    ok: true,
+    status: 'done',
+    task,
+    mode,
+    picked: picked.map((a) => a.id),
+    reason: plan.reason,
+    skipped,
+    agents: entries,
+    totalMs,
+    at: nowIso()
+  });
+}
+
+function getTeamRun(req, res, url) {
+  const jobId = String(url.searchParams.get('job') || '').trim();
+  if (jobId) {
+    const job = teamJobs.get(jobId);
+    if (teamJobExpired(job)) {
+      if (job) teamJobs.delete(jobId);
+      return fail(res, 404, 'JOB_NOT_FOUND', '끝난 지 오래된 실행이거나 없는 실행입니다. 다시 지시해 주세요.');
+    }
+    return sendJson(res, 200, teamJobView(job));
+  }
+  return sendJson(res, 200, {
+    ok: true,
+    team: 'AI 원팀',
+    leader: { id: 'pickle', name: '댕댕', emoji: '🐾', role: '팀장 · 최종 정리' },
+    roster: teamRosterView(),
+    optional: [{
+      id: 'muse',
+      name: '메타 뮤즈',
+      emoji: '🦋',
+      role: '선택 · 대기',
+      focus: '오피스에 들어와 있을 때만 @뮤즈로 부름',
+      connected: (function () { const a = store.agents.find((x) => x.id === 'muse'); return !!(a && isOnline(a, nowMs())); })()
+    }],
+    lanes: TEAM_LANES.map((l) => ({ id: l.id, label: l.label, agents: l.agents.slice() })),
+    defaultMode: 'auto',
+    maxPick: TEAM_WORKER_IDS.length,
+    offline: teamOfflineNote(),
+    now: nowIso()
+  });
+}
+
 /* ------------------------------ 정적 파일 ------------------------------ */
 
 function serveStatic(req, res, pathname) {
@@ -3033,6 +3508,8 @@ function guideJson(req, url) {
       { method: 'PATCH', path: '/api/rooms/:id', description: '작업방 이름/이모지를 바꿉니다. 본문: { name, emoji } (기본 방은 ROOM_LOCKED)' },
       { method: 'DELETE', path: '/api/rooms/:id', description: '작업방과 그 방의 메시지를 지웁니다. (기본 방 directive·chat 은 지울 수 없습니다)' },
       { method: 'PATCH', path: '/api/rooms/:id/assignments', description: '방의 업무 분담판 역할/메모를 수정합니다. 본문: { assignments: [{ id, role, note }] } 또는 { id, role, note }' },
+      { method: 'GET', path: '/api/team-run', description: 'AI 원팀 편성표(직원별 역할·연결 상태·자동 배분 규칙)를 돌려줍니다. ?job=<id> 를 붙이면 그 실행의 진행/결과를 돌려줍니다.' },
+      { method: 'POST', path: '/api/team-run', description: '팀장이 일 하나를 직원 2~3명(또는 전원)에게 나눠 주고 답을 모읍니다. 본문: { task, agents?, mode: "auto"|"all", async? } — async:true 면 바로 jobId 를 주고 GET /api/team-run?job=... 로 결과를 받습니다.' },
       { method: 'GET', path: '/api/backup', description: '전체 방·메시지·회의·분담판을 JSON 파일로 내려받습니다.' },
       { method: 'POST', path: '/api/backup/restore', description: '백업 JSON 을 보내 그 상태로 복구합니다. 본문은 GET /api/backup 이 준 파일 그대로입니다.' },
       { method: 'GET', path: '/api/settings', description: '오피스 설정(사용자 호칭·숨긴 직원 등)을 조회합니다.' },
