@@ -119,6 +119,7 @@ async function startMockOpenAI(port, name, reply) {
     delayMs: REPLY_DELAY_MS,
     fail: false,
     failStatus: 500,
+    failOnce: false,
     requests: []
   };
   const server = http.createServer((req, res) => {
@@ -129,7 +130,8 @@ async function startMockOpenAI(port, name, reply) {
       try { parsed = JSON.parse(body); } catch (_) { parsed = null; }
       state.requests.push({ method: req.method, url: req.url, headers: req.headers, body, parsed });
       if (state.delayMs) await sleep(state.delayMs);
-      if (state.fail) {
+      if (state.fail || state.failOnce) {
+        if (state.failOnce) state.failOnce = false;
         res.writeHead(state.failStatus, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { message: name + ' 모의 오류' } }));
         return;
@@ -299,6 +301,14 @@ async function main() {
     ok(nvCard && nvCard.ok === false && /모의 오류|500/.test(nvCard.error || ''), '실패한 카드는 ok:false 와 이유', JSON.stringify(nvCard && nvCard.error));
     ok(groqCard && groqCard.ok === true && groqCard.text, '같은 편성의 다른 직원은 정상 답변');
     ok(mocks.nvidia.state.requests.length > before, '실패한 직원도 실제로 호출되긴 했음');
+
+    // 503(모델이 잠깐 밀림)은 예비 모델로 한 번 더 시도합니다.
+    mocks.exaone.state.failStatus = 503;
+    mocks.exaone.state.failOnce = true;
+    const retried = await post(api, '/api/team-run', { task: '문구 하나만', agents: ['exaone'] });
+    mocks.exaone.state.failStatus = 500;
+    const retriedCard = retried.json && retried.json.agents[0];
+    ok(retriedCard && retriedCard.ok === true, '503 이 오면 예비 모델로 다시 시도해 답을 받음', JSON.stringify(retriedCard && retriedCard.error));
 
     console.log('\n[3] 비동기 실행 (jobId → GET ?job=...)');
 

@@ -753,8 +753,11 @@ async function processAutoQueue(auto) {
 function isModelUnavailable(err) {
   if (!err) return false;
   if (err.status === 404 || err.status === 410) return true;
+  // 503 은 서비스가 잠깐 밀릴 때 옵니다. (Gemini "high demand", NIM Overloaded)
+  // 그 모델만 붐비는 것일 수 있으니 예비 모델로 한 번 더 시도합니다.
+  if (err.status === 503) return true;
   const msg = String(err.message || '').toLowerCase();
-  if (/degraded|cannot be invoked|temporarily unavailable|overloaded|is not available|not available|service unavailable/.test(msg)) return true;
+  if (/degraded|cannot be invoked|temporarily unavailable|overloaded|high demand|is not available|not available|service unavailable/.test(msg)) return true;
   return /not found|not_found|is not supported|no longer available|does not exist|unknown model|unsupported model|invalid model|deprecated/.test(msg);
 }
 
