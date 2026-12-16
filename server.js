@@ -845,11 +845,19 @@ async function replyAsAuto(auto, item) {
       maxOutputTokens: auto.maxOutputTokens
     };
 
-  const result = await generateWithFallback(auto, request);
+  let result = null;
+  try {
+    result = await generateWithFallback(auto, request);
+  } catch (err) {
+    // 회의 중에는 실패로 회의가 멈추지 않도록, 다음 차례로 넘겨 줍니다. (무한 루프 방지 포함)
+    if (item.mode === 'meeting') skipMeetingTurnAfterFailure(auto, agent, room, '잠시 응답하지 않아');
+    throw err;
+  }
 
   const text = String(result && result.text ? result.text : '').trim().slice(0, auto.maxReply);
   if (!text) {
     console.warn('[' + auto.label + '] 응답이 비어 있어 건너뜁니다.');
+    if (item.mode === 'meeting') skipMeetingTurnAfterFailure(auto, agent, room, '답을 비워 보내');
     return false;
   }
 
@@ -871,6 +879,8 @@ async function replyAsAuto(auto, item) {
   if (room === 'directive') markDirectiveRead(agent.id);
   let nextAutoId = null;
   if (isMeetingTurn()) {
+    // 누군가 제대로 발언했으니 '연속 실패' 기록은 지웁니다.
+    resetMeetingFailStreak(room);
     const turn = advanceMeetingTurn(room);
     if (!turn.meetingEnded && turn.nextAgentId && autoAgentById(turn.nextAgentId)) nextAutoId = turn.nextAgentId;
   }
@@ -1508,6 +1518,7 @@ function meetingLogList(url) {
 function finishMeeting(roomId, reason) {
   const id = String(roomId || 'chat');
   const mt = meetingFor(id);
+  resetMeetingFailStreak(id);
   if (!mt.active) return false;
   mt.active = false;
   mt.endedAt = nowIso();
@@ -1532,6 +1543,60 @@ function advanceMeetingTurn(roomId) {
   }
   mt.nextAgentId = mt.order[mt.turnCount % mt.order.length];
   return { meetingEnded: false, nextAgentId: mt.nextAgentId };
+}
+
+/* ---------------- 회의 중 자동 직원 응답 실패 → 다음 차례로 넘기기 ---------------- */
+/*
+ * API 오류·타임아웃·빈 응답으로 한 사람이 말하지 못하면 회의가 그 자리에서 멈춥니다.
+ * 그 자리에서 짧게 알리고 다음 차례로 넘기며, 다음 차례도 서버 직원이면 이어서 발언합니다.
+ * 다만 모두가 연속으로 실패하면 끝없이 도는 셈이므로, 한 바퀴(order.length)번 연속 실패하면
+ * 회의를 자동으로 멈춥니다. 누군가 성공하면 연속 실패 기록은 0으로 돌아갑니다.
+ */
+const meetingFailStreaks = new Map();   // 방 id -> 연속 실패 횟수
+
+function meetingFailStreak(roomId) {
+  return meetingFailStreaks.get(String(roomId || 'chat')) || 0;
+}
+
+function resetMeetingFailStreak(roomId) {
+  meetingFailStreaks.delete(String(roomId || 'chat'));
+}
+
+function skipMeetingTurnAfterFailure(auto, agent, roomId, reason) {
+  const id = String(roomId || 'chat');
+  const mt = meetingFor(id);
+  // 이미 회의가 끝났거나 차례가 넘어갔으면 손대지 않습니다. (늦은 실패는 무시)
+  if (!mt.active || !agent || mt.nextAgentId !== agent.id) return false;
+
+  const streak = meetingFailStreak(id) + 1;
+  meetingFailStreaks.set(id, streak);
+  const label = auto.label || agent.name || 'AI 직원';
+  const lap = Math.max(2, mt.order.length);
+
+  if (streak >= lap) {
+    resetMeetingFailStreak(id);
+    finishMeeting(id, '⚠️ ' + label + '이(가) 연속 ' + streak + '번 응답하지 못해 회의를 자동으로 멈췄습니다.');
+    saveStore(store);
+    console.warn('[AI 오피스] 연속 ' + streak + '번 응답 실패로 ' + id + ' 방 회의를 자동 중단했습니다.');
+    return true;
+  }
+
+  const note = addMessage({
+    room: id, sender: 'system', senderName: '시스템',
+    text: '⚠️ ' + label + '이(가) ' + (reason || '잠시 응답하지 않아') + ' 다음 차례로 넘깁니다.',
+    isAgent: false, system: true, target: null
+  });
+  const turn = advanceMeetingTurn(id);
+  saveStore(store);
+
+  // 다음 차례도 서버가 운영하는 직원이면 그 직원이 이어서 발언합니다.
+  if (!turn.meetingEnded && turn.nextAgentId) {
+    const nextAuto = autoAgentById(turn.nextAgentId);
+    if (nextAuto && autoEnabledHere(nextAuto)) {
+      enqueueAutoReply(nextAuto, { room: id, mode: 'meeting', triggerId: note.id, text: '' });
+    }
+  }
+  return true;
 }
 
 function normalize() {
@@ -2244,6 +2309,8 @@ async function postMessage(req, res) {
   if (isAgent && roomKind(room) !== 'directive') {
     const mt = meetingFor(room);
     if (mt.active) {
+      // 사람이든 AI든 누군가 발언을 채웠으면 '연속 실패' 기록은 지웁니다.
+      resetMeetingFailStreak(room);
       const turn = advanceMeetingTurn(room);
       meetingEnded = turn.meetingEnded;
       nextAgentId = turn.nextAgentId;
@@ -2576,7 +2643,8 @@ async function postMeeting(req, res) {
     mt.durationChosen = durationChosen;
     mt.agenda = cleanAgenda(body.agenda);
     openMeetingLog(room, mt);
-    addMessage({
+    resetMeetingFailStreak(room);
+    const startMsg = addMessage({
       room, sender: 'system', senderName: '시스템',
       text: '회의를 시작합니다.' + (mt.agenda ? ' 안건: ' + mt.agenda + ' ·' : '')
         + ' 최대 ' + maxTurns + '회 발언 (' + Math.max(1, Math.round(maxTurns / Math.max(1, order.length))) + '바퀴) · 순서 '
@@ -2584,6 +2652,12 @@ async function postMeeting(req, res) {
       isAgent: false, system: true, target: null
     });
     saveStore(store);
+    // 첫 차례가 서버가 운영하는 직원이면, 사용자가 @all 로 부르지 않아도 바로 첫 발언을 시작합니다.
+    // (이게 없으면 첫 차례 직원이 불릴 때까지 회의가 가만히 서 있습니다)
+    const firstAuto = autoAgentById(mt.nextAgentId);
+    if (firstAuto && autoEnabledHere(firstAuto)) {
+      enqueueAutoReply(firstAuto, { room, mode: 'meeting', triggerId: startMsg.id, text: '' });
+    }
     return sendJson(res, 200, { ok: true, room, meeting: meetingViewFor(room) });
   }
 
