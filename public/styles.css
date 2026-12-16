@@ -2523,11 +2523,19 @@ body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 14px 14px calc(22px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
+
+/* 카드에 overflow: hidden 이 걸려 있으면 플렉스 자동 최소 높이가 0이 되어
+ * 카드가 칸 높이에 맞춰 납작하게 눌리고, 목록이 넘치지 않아 스크롤이 생기지 않습니다.
+ * 카드는 줄지도 늘지도 않게 고정합니다. */
+.minutes > .minute-card { flex: 0 0 auto; }
+.minutes > .minutes-empty { flex: 0 0 auto; }
 
 .minutes-empty {
   margin: auto;
@@ -2555,6 +2563,7 @@ body {
 .minutes-empty b { color: var(--text); font-size: 15px; }
 
 .minute-card {
+  flex: 0 0 auto;
   border: 1px solid var(--line);
   border-radius: 16px;
   background: var(--surface);

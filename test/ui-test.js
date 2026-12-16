@@ -144,6 +144,14 @@ function staticSuite() {
   ok(!/directiveAgents|chatAgents|topicAgents/.test(html), '상단 직원 명패 줄은 화면에서 뺌');
   ok(/mention-dot/.test(css) && app.includes('mention-dot'), '하단 @멘션 호출 버튼에 온라인 상태 점을 그림');
 
+  // 회의록 스크롤 회귀 검사: 목록이 플렉스 칸이라 카드가 줄어들면 내용이 넘치지 않아
+  // overflow-y: auto 인데도 스크롤이 생기지 않습니다. 카드는 줄지 않게 고정되어야 합니다.
+  ok(/\.minutes > \.minute-card \{ flex: 0 0 auto; \}/.test(css), '회의록 카드는 플렉스에서 줄지 않게 고정(flex: 0 0 auto)');
+  ok(/\.minute-card \{[\s\S]{0,120}?flex: 0 0 auto;/.test(css), '.minute-card 자체도 flex: 0 0 auto');
+  ok(/\.minutes \{[\s\S]{0,220}?overflow-y: auto;/.test(css), '회의록 목록은 세로 스크롤 영역(overflow-y: auto)');
+  ok(/list\.dataset\.sig === sig/.test(app), '회의록은 내용이 같으면 다시 그리지 않아 스크롤 위치가 튀지 않음');
+  ok(/openIds/.test(app) && /prevScroll/.test(app), '회의록을 다시 그려도 펼친 카드와 스크롤 위치를 되살림');
+
   // 회의 제한 시간: 10 · 20 · 30(기본) · 60분 선택칸
   for (const id of ['chatDuration', 'topicDuration']) {
     const block = (html.match(new RegExp('<select id="' + id + '"[\\s\\S]*?</select>')) || [''])[0];
@@ -155,8 +163,8 @@ function staticSuite() {
   ok(/DEFAULT_DURATION = 30/.test(app), 'app.js 회의 제한 시간 기본값이 30분');
   ok(/durationMinutes/.test(app), '회의 시작 요청이 durationMinutes 를 보냄');
 
-  ok(/styles\.css\?v=17/.test(html), 'styles.css 캐시 버스터 v=17');
-  ok(/app\.js\?v=17/.test(html), 'app.js 캐시 버스터 v=17');
+  ok(/styles\.css\?v=18/.test(html), 'styles.css 캐시 버스터 v=18');
+  ok(/app\.js\?v=18/.test(html), 'app.js 캐시 버스터 v=18');
   ok(/mentions\.js\?v=14/.test(html), 'mentions.js 캐시 버스터 v=14');
   ok(/viewport/.test(html) && /width=device-width/.test(html), '모바일 viewport 설정');
   ok(/board-body/.test(html) && /aria-expanded/.test(html), '분담판이 접이식(aria-expanded)으로 만들어짐');
@@ -457,7 +465,7 @@ async function domSuite(base) {
     await waitForServer(ctx.base, ctx.child, ctx.logs);
     let r = await fetch(ctx.base + '/');
     const html = await r.text();
-    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=17'), '서버가 새 화면을 내려줌');
+    ok(r.status === 200 && html.includes('roomTabsExtra') && html.includes('app.js?v=18'), '서버가 새 화면을 내려줌');
     await domSuite(ctx.base);
   } catch (err) {
     failed += 1;

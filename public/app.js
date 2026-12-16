@@ -1808,6 +1808,13 @@ function renderMinutes() {
       ? '지금 진행 중인 회의 ' + active + '개 · 끝난 회의는 발언까지 여기 남아요.'
       : '진행·종료된 회의가 여기에 카드로 쌓여요.';
   }
+  // 내용이 그대로면 다시 그리지 않습니다. (6초마다 다시 그리면 스크롤이 맨 위로 튀고 펼친 카드가 접힙니다)
+  const sig = S.meetingsLog
+    .map((m) => [m.id, m.status, m.turnCount || 0, (m.minutes && m.minutes.length) || 0, m.reason ? 1 : 0].join(':'))
+    .join('|');
+  if (list.dataset.sig === sig) return;
+  const prevScroll = list.scrollTop;
+  const openIds = new Set(Array.from(list.querySelectorAll('.minute-card.open')).map((c) => c.dataset.id));
   list.innerHTML = '';
   if (!S.meetingsLog.length) {
     const empty = document.createElement('div');
@@ -1821,6 +1828,8 @@ function renderMinutes() {
     desc.textContent = '에이전트 채팅방이나 작업방에서 회의를 시작하면 여기에 기록이 남습니다.';
     empty.append(icon, title, desc);
     list.appendChild(empty);
+    list.dataset.sig = sig;
+    list.scrollTop = 0;
     return;
   }
 
@@ -1903,6 +1912,20 @@ function renderMinutes() {
 
     list.appendChild(card);
   }
+
+  list.dataset.sig = sig;
+  // 다시 그린 뒤에도 펼쳐 둔 카드와 보던 위치를 그대로 돌려놓습니다.
+  if (openIds.size) {
+    for (const card of list.querySelectorAll('.minute-card')) {
+      if (!openIds.has(card.dataset.id)) continue;
+      const body = card.querySelector('.minute-body');
+      const head = card.querySelector('.minute-head');
+      if (body) body.hidden = false;
+      if (head) head.setAttribute('aria-expanded', 'true');
+      card.classList.add('open');
+    }
+  }
+  if (prevScroll > 0) list.scrollTop = prevScroll;
 }
 
 /* -------------------------------- 방 이동 -------------------------------- */
