@@ -110,9 +110,15 @@ const OPENROUTER_CONTEXT = OpenRouter.CONTEXT_MESSAGES;
 const OPENROUTER_MAX_REPLY = 1500;
 // 무료 라우터가 고른 모델이 밀리거나(429·404·503) 그 모델이 빠지면 차례로 시도합니다.
 // 둘 다 2026-12-17 OpenRouter 모델 목록에서 확인한 무료 모델입니다.
+// 무료 라우터가 추론 모델을 고를 때가 있어, 본문이 잘리면 예비 모델로 한 번 더 부릅니다.
+// 환경변수로 예비 모델을 정했다고 해도, 아래 기본값은 항상 맨 뒤에 붙여 둡니다.
+// (예전 세션에서 환경변수를 비워 두어 예비 모델이 하나도 없던 적이 있습니다)
+const OPENROUTER_FALLBACK_BUILTIN = ['google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-lightning:free'];
 const OPENROUTER_FALLBACK_MODELS = String(process.env.OPENROUTER_MODEL_FALLBACKS
   || 'google/gemma-4-31b-it:free,nvidia/nemotron-3.5-lightning:free')
-  .split(',').map((s) => s.trim()).filter(Boolean);
+  .split(',').map((s) => s.trim()).filter(Boolean)
+  .concat(OPENROUTER_FALLBACK_BUILTIN)
+  .filter((m, i, arr) => arr.indexOf(m) === i);
 let openrouterActiveModel = OPENROUTER_MODEL;
 
 const MAX_TEXT = 4000;
