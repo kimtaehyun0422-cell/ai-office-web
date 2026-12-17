@@ -3242,7 +3242,7 @@ const TEAM_PICK_MAX = 3;
 const TEAM_REPLY_MAX = 1500;
 const TEAM_JOB_TTL_MS = 10 * 60 * 1000;
 const TEAM_JOB_MAX = 20;
-const TEAM_WORKER_IDS = ['gemini', 'exaone', 'groq', 'nvidia'];
+const TEAM_WORKER_IDS = ['gemini', 'exaone', 'groq', 'nvidia', 'openrouter'];
 const TEAM_DEPTHS = ['auto', 'quick', 'meeting'];
 const TEAM_DEPTH_DEFAULT = 'auto';
 const TEAM_MEETING_MIN_LENGTH = 25;
@@ -3251,8 +3251,8 @@ const TEAM_MEETING_WORDS = [
   '추천', '비교', '계획', '검수', '정리', '만들', '원인', '왜', '어떻게',
   '분석', '검토', '판단', '전략', '대안', '설계', '일정', '예산', '견적', '정산', '반론', '고쳐', '수정', '준비'
 ];
-// 최종안을 만들 모델 순서 (빠른 모델부터, 둘 다 실패하면 서버가 구조만 정리)
-const TEAM_FINAL_ORDER = ['groq', 'gemini'];
+// 최종안을 만들 모델 순서 (빠른 모델부터, 모두 실패하면 서버가 구조만 정리)
+const TEAM_FINAL_ORDER = ['groq', 'gemini', 'openrouter'];
 
 // 직원별 몫(역할 프롬프트). 역할 이름은 미니앱 역할표와 같은 말을 씁니다.
 const TEAM_MEMBER = {
@@ -3309,6 +3309,19 @@ const TEAM_MEMBER = {
       '- 확인이 필요한 값은 "확인 필요: ..." 한 줄로 적는다.',
       '- 8줄 안으로 짧게.'
     ].join('\n')
+  },
+  openrouter: {
+    emoji: '🌐',
+    role: '확장 시선 · 대안',
+    focus: '다른 모델의 각도, 대안 아이디어, 넷이 놓친 시선',
+    temperature: 0.75,
+    brief: [
+      '[네 몫] 확장 시선과 대안.',
+      '- 첫 줄에 네 결론 한 줄.',
+      '- 이어서 다른 직원이 잘 못 짚을 각도 2~3개(대안·반대 상황·새 활용)를 한 줄씩.',
+      '- 이미 나온 이야기를 반복하지 말고, 없던 선택지를 하나는 반드시 넣는다.',
+      '- 8줄 안으로 짧게.'
+    ].join('\n')
   }
 };
 
@@ -3341,8 +3354,8 @@ const TEAM_LANES = [
   {
     id: 'all',
     label: '전체 투입',
-    agents: ['gemini', 'exaone', 'groq', 'nvidia'],
-    keywords: ['전체', '모두', '전원', '종합', '총정리', '다각도', '4명', '네 명', '회의']
+    agents: ['gemini', 'exaone', 'groq', 'nvidia', 'openrouter'],
+    keywords: ['전체', '모두', '전원', '종합', '총정리', '다각도', '4명', '네 명', '5명', '다섯 명', '회의']
   }
 ];
 
@@ -3390,17 +3403,17 @@ function teamLaneScores(task) {
   });
 }
 
-// 자동 배분: 성격이 뚜렷하면 그 두 사람, 두 성격이 섞였거나 길면 세 사람, 종합·검수면 네 사람.
+// 자동 배분: 성격이 뚜렷하면 그 두 사람, 두 성격이 섞였거나 길면 세 사람, 종합·검수면 다섯 사람.
 function pickTeam(task, mode) {
   if (mode === 'all') {
-    return { ids: TEAM_WORKER_IDS.slice(), reason: '전체 투입 — 네 명이 같은 지시를 각자 역할로 풉니다.' };
+    return { ids: TEAM_WORKER_IDS.slice(), reason: '전체 투입 — 다섯 명이 같은 지시를 각자 역할로 풉니다.' };
   }
   const lanes = teamLaneScores(task);
   const allLane = lanes.find((l) => l.id === 'all');
   if (allLane && allLane.score > 0) {
     return {
       ids: TEAM_WORKER_IDS.slice(),
-      reason: '종합·검수 신호(' + allLane.hits.slice(0, 3).join('·') + ')가 보여 네 명 모두 투입합니다.'
+      reason: '종합·검수 신호(' + allLane.hits.slice(0, 3).join('·') + ')가 보여 다섯 명 모두 투입합니다.'
     };
   }
   const ranked = lanes.filter((l) => l.id !== 'all').sort((a, b) => b.score - a.score);

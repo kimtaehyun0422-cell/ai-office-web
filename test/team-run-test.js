@@ -5,8 +5,8 @@
  * AI 오피스 — AI 원팀(/api/team-run) 테스트
  * 실행: node test/team-run-test.js
  *
- * 1) 편성 규칙: 일의 성격(아이디어·수치·구조·종합)에 따라 2~4명을 고르는지
- * 2) 실행: 네 직원을 병렬로 부르고, 역할 프롬프트가 서로 다른지, 실패해도 나머지가 살아 있는지
+ * 1) 편성 규칙: 일의 성격(아이디어·수치·구조·종합)에 따라 2~5명을 고르는지
+ * 2) 실행: 다섯 직원을 병렬로 부르고, 역할 프롬프트가 서로 다른지, 실패해도 나머지가 살아 있는지
  * 3) 비동기 실행(async:true → jobId → GET ?job=...)
  * 4) 잘못된 입력(빈 task·모르는 직원·팀장 투입·뮤즈)
  * 5) 키가 하나도 없을 때 503
@@ -26,6 +26,7 @@ const GEMINI_KEY = 'gemini-test-key';
 const EXAONE_KEY = 'exaone-test-key';
 const NVIDIA_KEY = 'nvapi-test-key';
 const GROQ_KEY = 'gsk-test-key';
+const OPENROUTER_KEY = 'sk-or-test-key';
 const REPLY_DELAY_MS = 250;
 // 시간 초과 검사를 빨리 돌리려고 테스트 서버만 1.5초로 낮춥니다. (실제 기본값 35초)
 const TEAM_TIMEOUT_MS = 1500;
@@ -104,7 +105,8 @@ function startServer(port, extraEnv, dataDirArg) {
       GEMINI_API_KEY: '',
       EXAONE_API_KEY: '',
       NVIDIA_API_KEY: '',
-      GROQ_API_KEY: ''
+      GROQ_API_KEY: '',
+      OPENROUTER_API_KEY: ''
     }, extraEnv || {}),
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -267,7 +269,8 @@ async function main() {
     gemini: await startMockGemini(3461),
     exaone: await startMockOpenAI(3462, 'exaone'),
     nvidia: await startMockOpenAI(3463, 'nvidia'),
-    groq: await startMockOpenAI(3464, 'groq')
+    groq: await startMockOpenAI(3464, 'groq'),
+    openrouter: await startMockOpenAI(3465, 'openrouter')
   };
 
   const ctx = startServer(3364, {
@@ -279,7 +282,9 @@ async function main() {
     NVIDIA_API_KEY: NVIDIA_KEY,
     NVIDIA_API_URL: mocks.nvidia.base,
     GROQ_API_KEY: GROQ_KEY,
-    GROQ_API_URL: mocks.groq.base
+    GROQ_API_URL: mocks.groq.base,
+    OPENROUTER_API_KEY: OPENROUTER_KEY,
+    OPENROUTER_API_URL: mocks.openrouter.base
   });
 
   try {
@@ -297,16 +302,21 @@ async function main() {
 
     const allMark = {};
     const allStartedAt = Date.now();
-    ['gemini', 'exaone', 'nvidia', 'groq'].forEach((id) => { allMark[id] = mocks[id].state.requests.length; });
+    ['gemini', 'exaone', 'nvidia', 'groq', 'openrouter'].forEach((id) => { allMark[id] = mocks[id].state.requests.length; });
     const all = await post(api, '/api/team-run', { task: '이 일 전체적으로 종합 검수해줘' });
-    ok(all.json && all.json.picked.length === 4, '종합·검수 → 네 명 모두', JSON.stringify(all.json && all.json.picked));
-    const allTimes = ['gemini', 'exaone', 'nvidia', 'groq']
+    ok(all.json && all.json.picked.length === 5, '종합·검수 → 다섯 명 모두', JSON.stringify(all.json && all.json.picked));
+    ok(all.json && all.json.picked.indexOf('openrouter') >= 0, '오픈라우터도 정식 직원으로 편성에 들어감', JSON.stringify(all.json && all.json.picked));
+    const allTimes = ['gemini', 'exaone', 'nvidia', 'groq', 'openrouter']
       .map((id) => { const r = mocks[id].state.requests[allMark[id]]; return r ? r.at - allStartedAt : null; })
       .filter((t) => t !== null);
-    const allRoundGap = allTimes.length === 4 ? Math.max.apply(null, allTimes) - Math.min.apply(null, allTimes) : -1;
+    const allRoundGap = allTimes.length === 5 ? Math.max.apply(null, allTimes) - Math.min.apply(null, allTimes) : -1;
 
     const forced = await post(api, '/api/team-run', { task: '가볍게 한 줄만', mode: 'all' });
-    ok(forced.json && forced.json.picked.length === 4, 'mode:"all" → 네 명 모두', JSON.stringify(forced.json && forced.json.picked));
+    ok(forced.json && forced.json.picked.length === 5, 'mode:"all" → 다섯 명 모두', JSON.stringify(forced.json && forced.json.picked));
+
+    const routerOnly = await post(api, '/api/team-run', { task: '가볍게 한 줄만', agents: ['openrouter'] });
+    ok(routerOnly.json && routerOnly.json.picked.join(',') === 'openrouter', 'agents:["openrouter"] → 오픈라우터 혼자서도 답함', JSON.stringify(routerOnly.json && routerOnly.json.picked));
+    ok(routerOnly.json && routerOnly.json.agents[0] && routerOnly.json.agents[0].ok === true && routerOnly.json.agents[0].role, '오픈라우터 카드에 역할이 붙음', JSON.stringify(routerOnly.json && routerOnly.json.agents[0]));
 
     const byIds = await post(api, '/api/team-run', { task: '아무거나', agents: ['groq', 'gemini'] });
     ok(byIds.json && byIds.json.picked.join(',') === 'groq,gemini', 'agents 로 지정하면 그 직원만 (순서 유지)', JSON.stringify(byIds.json && byIds.json.picked));
@@ -326,7 +336,7 @@ async function main() {
     ok(idea.json && idea.json.agents.every((a) => a.ok === true && a.text), '카드마다 ok:true 와 본문', JSON.stringify(idea.json && idea.json.agents.map((a) => [a.id, a.ok, a.text && a.text.slice(0, 20)])));
     ok(idea.json && idea.json.agents.every((a) => typeof a.ms === 'number' && a.ms >= REPLY_DELAY_MS - 30), '카드마다 걸린 시간(ms)', JSON.stringify(idea.json && idea.json.agents.map((a) => a.ms)));
     // 병렬 확인: 1라운드 네 요청이 거의 동시에 떠야 합니다. (뒤에 2라운드·최종안이 붙어 합계 시간으로는 잴 수 없음)
-    ok(allRoundGap >= 0 && allRoundGap < REPLY_DELAY_MS, '1라운드는 병렬 호출 (네 요청이 거의 동시에 출발)', String(allRoundGap) + 'ms');
+    ok(allRoundGap >= 0 && allRoundGap < REPLY_DELAY_MS, '1라운드는 병렬 호출 (다섯 요청이 거의 동시에 출발)', String(allRoundGap) + 'ms');
     ok(idea.json && idea.json.agents.every((a) => a.role && a.focus && a.emoji), '카드에 역할·담당 범위·이모지가 붙음');
 
     const geminiSys = systemPromptOf(mocks.gemini, 0);
@@ -446,7 +456,8 @@ async function main() {
     console.log('\n[5] 편성표 GET');
 
     const roster = await api('/api/team-run');
-    ok(roster.status === 200 && roster.json.roster.length === 4, 'GET /api/team-run → 직원 4명 편성표');
+    ok(roster.status === 200 && roster.json.roster.length === 5, 'GET /api/team-run → 직원 5명 편성표');
+    ok(roster.json.roster.some((m) => m.id === 'openrouter' && m.connected === true), '편성표에 오픈라우터가 정식 직원으로', JSON.stringify(roster.json.roster.map((m) => [m.id, m.connected])));
     ok(roster.json.roster.every((m) => m.connected === true && m.role && m.emoji), '키가 있으면 connected:true + 역할·이모지');
     ok(roster.json.leader && roster.json.leader.id === 'pickle' && roster.json.leader.name === '댕댕', '팀장은 피클AI(댕댕)');
     ok(roster.json.optional.length === 1 && roster.json.optional[0].id === 'muse', '메타 뮤즈는 선택 슬롯으로 따로');
@@ -537,10 +548,12 @@ async function main() {
 
     mocks.groq.state.finalFail = true;
     mocks.gemini.state.finalFail = true;
+    mocks.openrouter.state.finalFail = true;
     const fb = await post(api, '/api/team-run', { task: '가게 홍보 문구 정리해줘', depth: 'quick' });
     mocks.groq.state.finalFail = false;
     mocks.gemini.state.finalFail = false;
-    ok(fb.json && fb.json.final && fb.json.final.by === 'server', '그록·제미나이가 모두 실패하면 서버가 구조만 정리', JSON.stringify(fb.json && fb.json.final && fb.json.final.by));
+    mocks.openrouter.state.finalFail = false;
+    ok(fb.json && fb.json.final && fb.json.final.by === 'server', '그록·제미나이·오픈라우터가 모두 실패하면 서버가 구조만 정리', JSON.stringify(fb.json && fb.json.final && fb.json.final.by));
     ok(fb.json && fb.json.final.summary && fb.json.final.steps.length > 0, 'fallback 도 summary·steps 를 채움');
     ok(fb.json && /서버/.test(fb.json.final.note || ''), 'fallback 임을 note 로 알림', fb.json && fb.json.final && fb.json.final.note);
     ok(fb.json && fb.json.final.by !== 'groq', '실패한 모델 이름을 최종안 작성자로 적지 않음');
@@ -555,7 +568,7 @@ async function main() {
       ok(r.status === 503 && r.json.error.code === 'TEAM_OFFLINE', 'API 키가 없으면 503 TEAM_OFFLINE', r.text.slice(0, 160));
       ok(r.json && Array.isArray(r.json.roster) && r.json.roster.every((m) => m.connected === false), '편성표에 연결 안 됨으로 표시');
       const rosterEmpty = await emptyApi('/api/team-run');
-      ok(rosterEmpty.status === 200 && rosterEmpty.json.offline.length === 4, 'GET 편성표는 200 이고 offline 목록에 네 명');
+      ok(rosterEmpty.status === 200 && rosterEmpty.json.offline.length === 5, 'GET 편성표는 200 이고 offline 목록에 다섯 명');
     } finally {
       await stopServer(empty.child);
     }
