@@ -803,6 +803,9 @@ function isTimeoutError(err) {
 function isModelUnavailable(err, auto) {
   if (!err) return false;
   if (err.status === 404 || err.status === 410) return true;
+  // 본문이 잘려 비었으면(err.truncated) 그 모델이 추론에 토큰을 다 쓴 것이라
+  // 다음 모델로 한 번 더 시도합니다. (오픈라우터 무료 라우터에서 종종 생김)
+  if (err.truncated) return true;
   // 503 은 서비스가 잠깐 밀릴 때 옵니다. (Gemini "high demand", NIM Overloaded)
   // 그 모델만 붐비는 것일 수 있으니 예비 모델로 한 번 더 시도합니다.
   if (err.status === 503) return true;
@@ -1083,7 +1086,8 @@ registerAutoAgent({
   timeoutMs: OPENROUTER_TIMEOUT_MS,
   contextLimit: OPENROUTER_CONTEXT,
   maxReply: OPENROUTER_MAX_REPLY,
-  maxOutputTokens: 1024,
+  // 추론 모델이 걸리면 1024 토큰을 추론에 다 쓰고 본문이 비는 일이 있어 넉넉히 줍니다.
+  maxOutputTokens: 2048,
   client: OPENROUTER_ENABLED
     ? OpenRouter.createClient({ apiKey: OPENROUTER_API_KEY, model: OPENROUTER_MODEL, baseUrl: OPENROUTER_API_URL, timeoutMs: OPENROUTER_TIMEOUT_MS })
     : null
@@ -3315,6 +3319,8 @@ const TEAM_MEMBER = {
     role: '확장 시선 · 대안',
     focus: '다른 모델의 각도, 대안 아이디어, 넷이 놓친 시선',
     temperature: 0.75,
+    // 무료 라우터가 추론 모델을 고를 때가 있어, 추론 토큰이 본문을 비우지 않게 넉넉히 줍니다. (엑사원과 같은 이유)
+    maxOutputTokens: 3072,
     brief: [
       '[네 몫] 확장 시선과 대안.',
       '- 첫 줄에 네 결론 한 줄.',

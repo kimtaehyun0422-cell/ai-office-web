@@ -146,6 +146,8 @@ async function startMockOpenAI(port, name, reply) {
     failStatus: 500,
     failOnce: false,
     finalFail: false,
+    // OpenRouter 처럼 본문이 잘려 비는 응답(finish_reason: "length")을 한 번 흔내기
+    lengthOnce: false,
     requests: []
   };
   const server = http.createServer((req, res) => {
@@ -157,6 +159,17 @@ async function startMockOpenAI(port, name, reply) {
       const isFinal = /팀장 검수/.test(systemTextOfParsed(parsed));
       state.requests.push({ method: req.method, url: req.url, headers: req.headers, body, parsed, at: Date.now(), isFinal });
       if (state.delayMs) await sleep(state.delayMs);
+      if (state.lengthOnce) {
+        state.lengthOnce = false;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          id: 'chatcmpl-truncated',
+          object: 'chat.completion',
+          model: parsed && parsed.model,
+          choices: [{ index: 0, message: { role: 'assistant', content: '' }, finish_reason: 'length' }]
+        }));
+        return;
+      }
       if (state.fail || state.failOnce || (state.finalFail && isFinal)) {
         if (state.failOnce) state.failOnce = false;
         res.writeHead(state.failStatus, { 'Content-Type': 'application/json' });
@@ -317,6 +330,14 @@ async function main() {
     const routerOnly = await post(api, '/api/team-run', { task: '가볍게 한 줄만', agents: ['openrouter'] });
     ok(routerOnly.json && routerOnly.json.picked.join(',') === 'openrouter', 'agents:["openrouter"] → 오픈라우터 혼자서도 답함', JSON.stringify(routerOnly.json && routerOnly.json.picked));
     ok(routerOnly.json && routerOnly.json.agents[0] && routerOnly.json.agents[0].ok === true && routerOnly.json.agents[0].role, '오픈라우터 카드에 역할이 붙음', JSON.stringify(routerOnly.json && routerOnly.json.agents[0]));
+
+    // 오픈라우터 무료 라우터는 추론 모델이 걸리면 본문 없이 length 로 끝날 때가 있습니다.
+    const truncatedMark = mocks.openrouter.state.requests.length;
+    mocks.openrouter.state.lengthOnce = true;
+    const truncated = await post(api, '/api/team-run', { task: '가볍게 한 줄만', agents: ['openrouter'], depth: 'quick' });
+    const truncatedCard = truncated.json && truncated.json.agents[0];
+    ok(truncatedCard && truncatedCard.ok === true && truncatedCard.text, '본문이 잘려 비면 예비 모델로 다시 시도해 답을 받음', JSON.stringify(truncatedCard && truncatedCard.error));
+    ok(mocks.openrouter.state.requests.length - truncatedMark >= 2, '잘린 응답 뒤 다른 모델로 한 번 더 부름', String(mocks.openrouter.state.requests.length - truncatedMark));
 
     const byIds = await post(api, '/api/team-run', { task: '아무거나', agents: ['groq', 'gemini'] });
     ok(byIds.json && byIds.json.picked.join(',') === 'groq,gemini', 'agents 로 지정하면 그 직원만 (순서 유지)', JSON.stringify(byIds.json && byIds.json.picked));
