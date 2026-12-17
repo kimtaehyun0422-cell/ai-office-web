@@ -830,6 +830,8 @@ async function generateWithFallback(auto, request) {
   const timeoutBudget = Number(auto.retryOnTimeout) > 0 ? Number(auto.retryOnTimeout) : 0;
   let timeouts = 0;
   let lastErr = null;
+  // 어떤 모델이 왜 실패했는지 오류 문구에 남깁니다. (무료 라우터처럼 종류가 바뀌는 곳에서 원인 파악용)
+  const tried = [];
   for (const model of models) {
     try {
       const result = await auto.client.generate(Object.assign({}, request, { model }));
@@ -840,14 +842,18 @@ async function generateWithFallback(auto, request) {
       return result;
     } catch (err) {
       lastErr = err;
+      tried.push(model + (err && err.truncated ? '(잘림)' : (err && err.status ? '(' + err.status + ')' : '')));
       // 오래 기다린 끝의 시간 초과는 전체 대기 시간을 지키려고 정해진 횟수까지만 재시도합니다.
       if (isTimeoutError(err)) {
         timeouts += 1;
-        if (timeouts > timeoutBudget) throw err;
+        if (timeouts > timeoutBudget) break;
       }
-      if (!isModelUnavailable(err, auto)) throw err;
+      if (!isModelUnavailable(err, auto)) break;
       console.warn('[AI 오피스] 모델 ' + model + ' 을(를) 쓸 수 없어 다음 모델을 시도합니다: ' + err.message);
     }
+  }
+  if (lastErr && tried.length > 1) {
+    lastErr.message = String(lastErr.message || '') + ' [시도: ' + tried.join(', ') + ']';
   }
   throw lastErr || new Error(auto.label + ' 모델을 찾지 못했습니다.');
 }
@@ -3328,6 +3334,9 @@ const TEAM_MEMBER = {
     role: '확장 시선 · 대안',
     focus: '다른 모델의 각도, 대안 아이디어, 넷이 놓친 시선',
     temperature: 0.75,
+    // 무료 라우터가 추론 모델을 고를 때가 있어 추론 토큰이 본문을 비웁니다.
+    // 1024 는 추론에 다 써서 답이 비었고, 3072 는 기다림이 40초를 넘겼습니다. 그 사이값.
+    maxOutputTokens: 2048,
     brief: [
       '[네 몫] 확장 시선과 대안.',
       '- 첫 줄에 네 결론 한 줄.',
