@@ -27,6 +27,8 @@ const Exaone = require('./lib/exaone.js');
 const Nvidia = require('./lib/nvidia.js');
 // Groq 직원(그록 · GPT-OSS) — OpenAI 호환 API
 const Groq = require('./lib/groq.js');
+// OpenRouter 직원(오픈라우터 · 무료 모델 라우터) — OpenAI 호환 API
+const OpenRouter = require('./lib/openrouter.js');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -98,9 +100,24 @@ const GROQ_FALLBACK_MODELS = String(process.env.GROQ_MODEL_FALLBACKS || 'openai/
   .split(',').map((s) => s.trim()).filter(Boolean);
 let groqActiveModel = GROQ_MODEL;
 
+// OpenRouter 직원 설정 (무료 모델 라우터 · OpenAI 호환, 키가 없으면 조용히 꺼짐)
+const OPENROUTER_API_KEY = String(process.env.OPENROUTER_API_KEY || '').trim();
+const OPENROUTER_MODEL = String(process.env.OPENROUTER_MODEL || '').trim() || OpenRouter.DEFAULT_MODEL;
+const OPENROUTER_API_URL = String(process.env.OPENROUTER_API_URL || '').trim() || OpenRouter.API_BASE;
+const OPENROUTER_TIMEOUT_MS = clampInt(process.env.OPENROUTER_TIMEOUT_MS, 2000, 120000, OpenRouter.DEFAULT_TIMEOUT_MS);
+const OPENROUTER_ENABLED = !!OPENROUTER_API_KEY;
+const OPENROUTER_CONTEXT = OpenRouter.CONTEXT_MESSAGES;
+const OPENROUTER_MAX_REPLY = 1500;
+// 무료 라우터가 고른 모델이 밀리거나(429·404·503) 그 모델이 빠지면 차례로 시도합니다.
+// 둘 다 2026-12-17 OpenRouter 모델 목록에서 확인한 무료 모델입니다.
+const OPENROUTER_FALLBACK_MODELS = String(process.env.OPENROUTER_MODEL_FALLBACKS
+  || 'google/gemma-4-31b-it:free,nvidia/nemotron-3.5-lightning:free')
+  .split(',').map((s) => s.trim()).filter(Boolean);
+let openrouterActiveModel = OPENROUTER_MODEL;
+
 const MAX_TEXT = 4000;
 const MAX_MESSAGES = 2000;
-// 기본 직원(피클AI·메타 뮤즈) + API 직원(제미나이·엑사원·엔비디아·그록)까지 6명이 기본이라
+// 기본 직원(피클AI·메타 뮤즈) + API 직원(제미나이·엑사원·엔비디아·그록·오픈라우터)까지 7명이 최대라
 // 사용자가 직접 추가할 여유까지 두고 8명으로 잡습니다.
 const MAX_AGENTS = 8;
 // 주제별 작업방은 30개까지
@@ -143,14 +160,17 @@ const DEFAULT_DURATION_MIN = 30;
 const LEGACY_DURATION_MIN = 10;
 
 // 회의 기본 발언 순서 (사용자가 정한 순서): 제미나이 → 그록 → 피클AI → 엔비디아 → 엑사원
+// 2026-12-17에 합류한 오픈라우터는 그 다섯 뒤에 붙습니다.
 // 메타 뮤즈는 회의가 멈추지 않도록 기본 순서에서 빼 두었습니다.
 // (직원 목록에는 그대로 남아 있어 설정에서 '다시 보이기'하면 쓸 수 있습니다)
 // 여기 없는 직원(사용자가 직접 추가한 에이전트, 다시 켠 뮤즈)은 그 뒤에 붙습니다.
-const DEFAULT_MEETING_ORDER = ['gemini', 'groq', 'pickle', 'nvidia', 'exaone'];
+const DEFAULT_MEETING_ORDER = ['gemini', 'groq', 'pickle', 'nvidia', 'exaone', 'openrouter'];
 
 // 예전 버전이 '기본값'으로 저장해 둔 회의 순서들입니다.
 // 방 설정에 이 순서가 남아 있으면 새 기본 순서로 자연스럽게 옮깁니다. (직접 고른 순서는 건드리지 않습니다)
 const LEGACY_DEFAULT_MEETING_ORDERS = [
+  // 2026-12-16까지의 기본 순서 (오픈라우터 합류 전)
+  ['gemini', 'groq', 'pickle', 'nvidia', 'exaone'],
   ['gemini', 'pickle', 'muse', 'nvidia', 'exaone', 'groq'],
   ['gemini', 'pickle', 'muse', 'nvidia', 'exaone'],
   ['pickle', 'gemini', 'nvidia', 'exaone', 'groq'],
@@ -594,7 +614,7 @@ let store = loadStore();
 
 /* --------------------------- AI 직원 자동 응답 엔진 --------------------------- */
 /*
- * 제미나이(Google) · 엑사원(LG) · 엔비디아(NVIDIA) · 그록(Groq)은 서버가 직접 운영하는 직원입니다.
+ * 제미나이(Google) · 엑사원(LG) · 엔비디아(NVIDIA) · 그록(Groq) · 오픈라우터(OpenRouter)는 서버가 직접 운영하는 직원입니다.
  * 키가 없으면 그 직원은 조용히 꺼지고, 나머지 기능(지시·회의·멘션)은 그대로 동작합니다.
  *
  * - 지시실(directive): target 이 나이거나 @이름/@all 로 불렸을 때 한 번 답합니다.
@@ -1040,12 +1060,30 @@ registerAutoAgent({
     : null
 });
 
+registerAutoAgent({
+  id: 'openrouter',
+  label: '오픈라우터',
+  module: OpenRouter,
+  format: 'openai',
+  enabled: OPENROUTER_ENABLED,
+  model: OPENROUTER_MODEL,
+  fallbacks: OPENROUTER_FALLBACK_MODELS,
+  timeoutMs: OPENROUTER_TIMEOUT_MS,
+  contextLimit: OPENROUTER_CONTEXT,
+  maxReply: OPENROUTER_MAX_REPLY,
+  maxOutputTokens: 1024,
+  client: OPENROUTER_ENABLED
+    ? OpenRouter.createClient({ apiKey: OPENROUTER_API_KEY, model: OPENROUTER_MODEL, baseUrl: OPENROUTER_API_URL, timeoutMs: OPENROUTER_TIMEOUT_MS })
+    : null
+});
+
 // 기존 이름 유지 (다른 코드·테스트가 이 이름을 씁니다)
 function geminiAgent() { return autoStaffAgent('gemini'); }
 function geminiEnabledHere() { return autoEnabledHere('gemini'); }
 function exaoneEnabledHere() { return autoEnabledHere('exaone'); }
 function nvidiaEnabledHere() { return autoEnabledHere('nvidia'); }
 function groqEnabledHere() { return autoEnabledHere('groq'); }
+function openrouterEnabledHere() { return autoEnabledHere('openrouter'); }
 function ensureGeminiAgent() { return ensureAutoAgent('gemini'); }
 
 ensureAllAutoAgents();
@@ -1818,7 +1856,8 @@ function autoKeyEnvName(autoOrId) {
     gemini: 'GEMINI_API_KEY',
     exaone: 'EXAONE_API_KEY',
     nvidia: 'NVIDIA_API_KEY',
-    groq: 'GROQ_API_KEY'
+    groq: 'GROQ_API_KEY',
+    openrouter: 'OPENROUTER_API_KEY'
   };
   return map[String(id)] || '';
 }
@@ -2817,7 +2856,7 @@ async function postMeeting(req, res) {
     const durationMinutes = clampInt(body.durationMinutes, 1, 240, DEFAULT_DURATION_MIN);
     const durationChosen = body.durationMinutes !== undefined && body.durationMinutes !== null && body.durationMinutes !== '';
     let order = Array.isArray(body.order) ? body.order.map((x) => findAgent(x)).filter(Boolean).map((a) => a.id) : null;
-    // order 를 비우면 기본 발언 순서(제미나이 → 그록 → 피클AI → 엔비디아 → 엑사원)로 회의합니다.
+    // order 를 비우면 기본 발언 순서(제미나이 → 그록 → 피클AI → 엔비디아 → 엑사원 → 오픈라우터)로 회의합니다.
     // 메타 뮤즈는 기본 순서에서 빠져 있고, 숨긴 직원은 회의 차례가 오지 않습니다.
     order = order && order.length >= 2 ? order : defaultMeetingOrder(visibleAgents());
     order = Array.from(new Set(order));
@@ -3031,6 +3070,7 @@ function officeView() {
     exaone: autoStatus('exaone'),
     nvidia: autoStatus('nvidia'),
     groq: autoStatus('groq'),
+    openrouter: autoStatus('openrouter'),
     autoAgents: autoAgents.map((auto) => ({
       id: auto.id,
       name: auto.label,
@@ -4120,7 +4160,7 @@ function guideMarkdown(req, url) {
     '',
     '### POST /api/meeting',
     '본문: `{ "action": "start", "maxTurns": 5, "durationMinutes": 30, "order": ["muse", "pickle"] }` 또는 `{ "action": "stop" }`.',
-    '`order` 를 빼면 기본 발언 순서 **제미나이 → 그록(Groq) → 피클AI → 엔비디아 → 엑사원** 중 지금 있는 직원 순서로 회의합니다. (메타 뮤즈는 기본 순서에서 빠져 있고, 숨긴 직원은 건너뜁니다)',
+    '`order` 를 빼면 기본 발언 순서 **제미나이 → 그록(Groq) → 피클AI → 엔비디아 → 엑사원 → 오픈라우터** 중 지금 있는 직원 순서로 회의합니다. (메타 뮤즈는 기본 순서에서 빠져 있고, 숨긴 직원은 건너뜁니다)',
     '회의는 정해진 턴 수를 채우거나 시간이 지나면 자동 종료됩니다.',
     '',
     '## 5. 멘션(@) 사용법',

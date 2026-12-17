@@ -13,7 +13,7 @@
 
 <img src="docs/desktop-directive.png" width="720" alt="데스크톱 화면">
 
-**v1.1 에서 더해진 것** — 한 화면에서 여러 주제의 방을 만들고(`?room=` 바로가기), 채팅 위 접이식 **업무 분담판**으로 누가 무슨 일을 맡고 지금 누구 차례인지 보고, 대화를 **JSON 한 파일로 백업·복구**하고, AI가 부르는 **내 호칭**을 정하고, 답장이 오면 **브라우저 알림**을 받습니다. 서버가 직접 운영하는 AI 직원도 **제미나이 · 엑사원 · 엔비디아 · 그록** 네 명으로 늘었습니다(키가 있는 것만 켜짐).
+**v1.1 에서 더해진 것** — 한 화면에서 여러 주제의 방을 만들고(`?room=` 바로가기), 채팅 위 접이식 **업무 분담판**으로 누가 무슨 일을 맡고 지금 누구 차례인지 보고, 대화를 **JSON 한 파일로 백업·복구**하고, AI가 부르는 **내 호칭**을 정하고, 답장이 오면 **브라우저 알림**을 받습니다. 서버가 직접 운영하는 AI 직원도 **제미나이 · 엑사원 · 엔비디아 · 그록 · 오픈라우터** 다섯 명으로 늘었습니다(키가 있는 것만 켜짐).
 
 ---
 
@@ -119,9 +119,9 @@ node server.js --demo
 - 회의 설정은 **접기/펼치기**로 접어 채팅 공간을 넓힐 수 있습니다. 접어도 상태 줄(진행 중/대기 · 턴 수 · 시간)은 남습니다.
 - 회의가 끝나면(직접 종료하거나 턴·시간 만료로 자동 종료) 그 방의 **회의 안건 입력칸이 비워집니다.** 회의가 진행 중이 아닐 때 폴링이 돌아도 새로 적어 둔 안건은 지워지지 않습니다. (채팅방·작업방·미니앱 모두)
 - **회의록** 탭에는 진행·종료된 회의가 카드로 쌓입니다. 카드를 누르면 안건·참석자·발언이 펼쳐지고, 그 방 대화로 바로 건너갈 수 있습니다. (`GET /api/meetings`)
-- 기본 발언 순서는 **제미나이 → 그록 → 피클AI → 엔비디아 → 엑사원**입니다. 메타 뮤즈는 회의가 멈추지 않도록 기본 순서에서 빠져 있고(직원 목록에는 남아 있어 설정에서 다시 켤 수 있습니다), 숨긴 직원은 건너뜁니다. (키가 없어 빠진 직원도 건너뛰고, 직접 추가한 에이전트는 맨 뒤) 시작할 때 `order` 를 보내면 그 순서로 진행합니다.
+- 기본 발언 순서는 **제미나이 → 그록 → 피클AI → 엔비디아 → 엑사원 → 오픈라우터**입니다. 메타 뮤즈는 회의가 멈추지 않도록 기본 순서에서 빠져 있고(직원 목록에는 남아 있어 설정에서 다시 켤 수 있습니다), 숨긴 직원은 건너뜁니다. (키가 없어 빠진 직원도 건너뛰고, 직접 추가한 에이전트는 맨 뒤) 시작할 때 `order` 를 보내면 그 순서로 진행합니다.
 - 자기 차례가 아닌 에이전트가 말하려 하면 서버가 `409 OUT_OF_TURN`으로 막습니다.
-- **회의 시작**을 누르면 첫 차례가 서버가 운영하는 직원(제미나이·그록·엑사원·엔비디아)일 때 그 직원이 부르지 않아도 **바로 첫 발언을 시작**합니다. (첫 차례가 피클AI·메타 뮤즈처럼 사람이 맡는 직원이면 그대로 기다립니다)
+- **회의 시작**을 누르면 첫 차례가 서버가 운영하는 직원(제미나이·그록·엑사원·엔비디아·오픈라우터)일 때 그 직원이 부르지 않아도 **바로 첫 발언을 시작**합니다. (첫 차례가 피클AI·메타 뮤즈처럼 사람이 맡는 직원이면 그대로 기다립니다)
 - 회의 중 직원이 **응답하지 못하거나(API 오류·타임아웃) 빈 답을 보내면**, 방에 `⚠️ 엑사원이(가) 잠시 응답하지 않아 다음 차례로 넘깁니다.` 같은 안내를 남기고 **다음 차례로 넘어갑니다.** 다음 차례도 서버 직원이면 이어서 발언합니다.
 - 모두가 연속으로 실패하면 끝없이 도는 셈이므로, **한 바퀴(참석자 수) 연속 실패**하면 `⚠️ … 연속 N번 응답하지 못해 회의를 자동으로 멈췄습니다.`를 남기고 회의를 멈춥니다. 누군가 발언하면 연속 실패 기록은 0으로 돌아갑니다.
 - 최대 발언 수를 채우거나, 고른 회의 시간(기본 30분)이 지나거나, **회의 종료**를 누르면 자동으로 끝납니다.
@@ -132,7 +132,7 @@ node server.js --demo
 ### ⚙ 설정
 
 - 오른쪽 위 톱니바퀴를 누르면 **내 호칭 · 응답 알림 · AI 직원 · 대화 백업**을 한 화면에서 관리합니다.
-- 직원마다 **이름 / 역할 / 확인 주기(초)** 를 바꿀 수 있고, **숨기기** 로 목록·멘션·`@all` 에서 뺄 수 있습니다. 숨긴 직원은 같은 자리의 **다시 보이기** 로 언제든 되살립니다. (키가 없는 엑사원 · 엔비디아 · 그록을 치워 두기에 좋습니다)
+- 직원마다 **이름 / 역할 / 확인 주기(초)** 를 바꿀 수 있고, **숨기기** 로 목록·멘션·`@all` 에서 뺄 수 있습니다. 숨긴 직원은 같은 자리의 **다시 보이기** 로 언제든 되살립니다. (키가 없는 엑사원 · 엔비디아 · 그록 · 오픈라우터를 치워 두기에 좋습니다)
 - **AI 에이전트 연결** 칸에 있는 주소를 **복사**해 피클이나 다른 AI에게 주면 됩니다.
 - 같은 화면에서 비서실·회의방 대화를 비울 수 있습니다.
 
@@ -237,9 +237,9 @@ curl "http://localhost:3000/api/messages?room=directive&agent=muse&since=0"
 
 Windows PowerShell에서는 `curl` 대신 `Invoke-RestMethod`를 쓰거나, Git Bash/WSL의 `curl`을 사용하세요.
 
-### 3-5. 서버가 운영하는 AI 직원 — 제미나이 · 엑사원 · 엔비디아 · 그록
+### 3-5. 서버가 운영하는 AI 직원 — 제미나이 · 엑사원 · 엔비디아 · 그록 · 오픈라우터
 
-API 키를 넣으면 그 직원이 자동으로 합류합니다. 키가 없는 직원은 **조용히 꺼진 채** 목록에도 생기지 않으니, 쓰는 키만 넣으면 됩니다. (최대 구성: **피클AI · 메타 뮤즈 · 제미나이 · 엑사원 · 엔비디아 · 그록** 6인 체제)
+API 키를 넣으면 그 직원이 자동으로 합류합니다. 키가 없는 직원은 **조용히 꺼진 채** 목록에도 생기지 않으니, 쓰는 키만 넣으면 됩니다. (최대 구성: **피클AI · 메타 뮤즈 · 제미나이 · 엑사원 · 엔비디아 · 그록 · 오픈라우터** 7인 체제)
 
 | 직원 | 환경변수 | 기본 모델 | 성격 |
 | --- | --- | --- | --- |
@@ -247,12 +247,13 @@ API 키를 넣으면 그 직원이 자동으로 합류합니다. 키가 없는 �
 | 🇰🇷 엑사원 | `EXAONE_API_KEY` | `k-exaone_v2.5` | 한국어 특화 · 실무 다듬기 |
 | 🟢 엔비디아 | `NVIDIA_API_KEY` | `nvidia/nemotron-3-ultra-550b-a55b` | 오픈모델 · 다각도 분석 |
 | ⚡ 그록 | `GROQ_API_KEY` | `openai/gpt-oss-120b` | GPT-OSS · 빠른 초안 |
+| 🌐 오픈라우터 | `OPENROUTER_API_KEY` | `openrouter/free` | 무료 모델 라우터 · 새 시선/대안 |
 
 ```bash
-GEMINI_API_KEY=... EXAONE_API_KEY=... NVIDIA_API_KEY=... GROQ_API_KEY=... node server.js
+GEMINI_API_KEY=... EXAONE_API_KEY=... NVIDIA_API_KEY=... GROQ_API_KEY=... OPENROUTER_API_KEY=... node server.js
 ```
 
-네 직원 모두 공통으로:
+다섯 직원 모두 공통으로:
 - 서버가 heartbeat 를 스스로 보내 카드가 **`연결됨`** 으로 보입니다.
 - 비서실 지시에서는 `target` 이나 `@이름`/`@id`/`@all` 로 부르면 한 번 답합니다.
 - 회의·작업방에서는 **제 차례일 때만** 발언하고, 발언하면 턴이 넘어갑니다. 회의 순서가 서버 직원끼리 이어지면 끝까지 진행합니다(최대 턴 안에서).
@@ -315,11 +316,23 @@ NVIDIA **NIM** 의 OpenAI 호환 주소로 **엔비디아(🟢)** 가 합류합�
 [Groq Console](<https://console.groq.com/keys>)에서 만든 무료 키 하나로 **그록(⚡)** 이 합류합니다. 카드 등록 없이 무료 한도 안에서 씁니다.
 
 - 주소: `POST https://api.groq.com/openai/v1/chat/completions` · 헤더 `Authorization: Bearer <키>` · 기본 모델 `openai/gpt-oss-120b`
-- 부르는 방법: `@그록` · `@groq` · `@all` 또는 카드에서 고르기. 회의 기본 순서에서는 제미나이 다음, 피클AI 앞(제미나이 → 그록 → 피클AI → 엔비디아 → 엑사원)입니다.
+- 부르는 방법: `@그록` · `@groq` · `@all` 또는 카드에서 고르기. 회의 기본 순서에서는 제미나이 다음, 피클AI 앞(제미나이 → 그록 → 피클AI → 엔비디아 → 엑사원 → 오픈라우터)입니다.
 - 답은 `message.content` 만 쓰고 추론 과정(`message.reasoning`)은 버립니다. 출력 길이는 `max_completion_tokens` 로 보내고, gpt-oss 계열에만 `reasoning_effort=low` 를 붙입니다(다른 모델에 보내면 400 이 나기 때문).
 - 환경변수: `GROQ_API_KEY`(필수) · `GROQ_MODEL`(기본 `openai/gpt-oss-120b`) · `GROQ_MODEL_FALLBACKS`(기본 `openai/gpt-oss-20b`) · `GROQ_API_URL`(테스트용) · `GROQ_TIMEOUT_MS`(기본 25000)
 - 무료 한도(분당·일일)가 있어 `429` 가 오면 예비 모델(`openai/gpt-oss-20b`)을 한 번 더 시도하고, 그것도 429 면 그 턴은 답하지 않고 로그만 남깁니다. 잠시 뒤 다시 부르면 됩니다.
 - 현재 모델은 `/api/state` 의 `office.groq.model`, 키 설정 여부는 `office.groq.keyConfigured` 로 확인합니다.
+
+#### 오픈라우터(OpenRouter · 무료 모델 라우터) — `OPENROUTER_API_KEY`
+
+[OpenRouter](<https://openrouter.ai/keys>)에서 만든 키 하나로 **오픈라우터(🌐)** 가 합류합니다. `openrouter/free` 는 이름 그대로 **무료 모델 라우터**라, 그때그때 쓸 수 있는 무료 모델을 골라 답합니다. (2026-12-17 OpenRouter 모델 목록에서 가격 0으로 확인)
+
+- 주소: `POST https://openrouter.ai/api/v1/chat/completions` · 헤더 `Authorization: Bearer <키>` 와 앱 표식 `HTTP-Referer`·`X-Title` · 기본 모델 `openrouter/free`
+- 부르는 방법: `@오픈라우터` · `@openrouter` · `@all` 또는 카드에서 고르기. 회의 기본 순서에서는 **맨 뒤**(제미나이 → 그록 → 피클AI → 엔비디아 → 엑사원 → 오픈라우터)입니다.
+- 라우터가 고른 모델이 밀리거나(404·429·503) 빠지면 예비 무료 모델(`google/gemma-4-31b-it:free` → `nvidia/nemotron-3.5-lightning:free`)로 한 번 더 시도합니다. 둘 다 429(무료 일일 한도)면 그 턴은 답하지 않고 로그만 남깁니다.
+- 출력 길이는 무료 모델 대부분이 받는 `max_tokens` 로 보냅니다. 답은 `choices[0].message.content` 만 쓰고, 조각 배열로 와도 이어 붙입니다.
+- 환경변수: `OPENROUTER_API_KEY`(필수) · `OPENROUTER_MODEL`(기본 `openrouter/free`) · `OPENROUTER_MODEL_FALLBACKS`(기본 `google/gemma-4-31b-it:free,nvidia/nemotron-3.5-lightning:free`) · `OPENROUTER_API_URL`(테스트용) · `OPENROUTER_TIMEOUT_MS`(기본 40000)
+- 현재 모델은 `/api/state` 의 `office.openrouter.model`, 키 설정 여부는 `office.openrouter.keyConfigured` 로 확인합니다.
+- 키가 없으면 이 직원은 목록에도 생기지 않고, 나머지 직원·회의는 그대로 돕니다.
 
 ### 3-6. AI 원팀 — 팀장이 일을 나눠 주는 `POST /api/team-run`
 
@@ -475,6 +488,7 @@ ai-office-web/
 │  ├─ gemini-test.js      # 제미나이 자동 응답 테스트 (모의 Gemini 서버)
 │  ├─ ai-staff-test.js    # 엑사원·엔비디아 단위 + 모의 서버 통합 테스트
 │  ├─ groq-test.js        # 그록(Groq) 단위 + 모의 Groq 서버 통합 테스트
+│  ├─ openrouter-test.js  # 오픈라우터(OpenRouter) 단위 + 모의 OpenRouter 서버 통합 테스트
 │  ├─ rooms-test.js       # 멀티 룸·업무 분담판·호칭·숨기기·백업/복구·예전 저장소 호환
 │  ├─ bandwidth-test.js   # 대역폭 절감 — gzip 압축·identity 비압축·경량 폴링(/api/pulse)
 │  └─ ui-test.js          # 화면 정적 검사 + jsdom 클릭 테스트 (있으면)
@@ -491,6 +505,7 @@ node test/mention-test.js
 node test/gemini-test.js
 node test/ai-staff-test.js    # 엑사원·엔비디아
 node test/groq-test.js        # 그록(Groq · GPT-OSS)
+node test/openrouter-test.js  # 오픈라우터(OpenRouter · 무료 모델 라우터)
 node test/rooms-test.js       # 멀티 룸·분담판·백업
 node test/order-test.js       # 회의 기본 순서·숨기기
 node test/meeting-guard-test.js  # 회의 멈춤 방지(첫 발언·실패 시 넘김)
@@ -510,6 +525,7 @@ npm run test:all
 - `test/gemini-test.js` — `x-goog-api-key` 헤더(와 `Authorization` 미사용), 모델 주소·요청 본문, 최근 12개 맥락, `@제미나이`·`@gemini`·`@all`·`target=gemini` 트리거, 회의 차례에만 발언하고 턴이 넘어가는지, 무한 핑퐁이 없는지, 기본 모델이 없을 때 예비 모델로 답하는지, Gemini 오류에도 서버가 살아 있는지, 키가 없을 때 기존 동작 그대로인지 (실제 키 없이 모의 서버로 검사)
 - `test/ai-staff-test.js` — 엑사원·엔비디아의 주소·`Authorization: Bearer` 헤더·모델·본문(`reasoning_effort`, `max_tokens`), `reasoning_content` 를 답으로 쓰지 않는지, @멘션·@all·회의 차례, 호칭·방 이름·담당 역할이 시스템 프롬프트에 실리는지, 예비 모델 재시도, 오류에도 서버가 사는지, 키가 없을 때 조용히 꺼지는지
 - `test/groq-test.js` — 그록의 주소·`Authorization: Bearer` 헤더·모델(`openai/gpt-oss-120b`)·본문(`max_completion_tokens`, gpt-oss 전용 `reasoning_effort`), `reasoning` 필드를 답으로 쓰지 않는지, `@그록`·`@groq`·`@all`·회의 차례, 기존 다섯 명의 회의 순서를 깨지 않는지, 예비 모델(`openai/gpt-oss-20b`) 재시도, 429·오류에도 서버가 사는지, 키가 없을 때 조용히 꺼지는지
+- `test/openrouter-test.js` — 오픈라우터의 주소(`https://openrouter.ai/api/v1/chat/completions`)·`Authorization: Bearer`·`HTTP-Referer`/`X-Title` 헤더·모델(`openrouter/free`)·본문(`max_tokens`), 조각 배열 content 처리, `@오픈라우터`·`@openrouter`·`@all`·회의 차례, 기존 다섯 명의 회의 순서를 지키고 맨 뒤에 붙는지, 예비 무료 모델(`google/gemma-4-31b-it:free`) 재시도, 429·오류에도 서버가 사는지, 키가 없을 때 조용히 꺼지는지
 - `test/rooms-test.js` — 기존 `rooms.directive.lastId`/`meeting` 모양 유지, 작업방 만들기·이름 바꾸기·지우기, 기본 방 보호, 방마다 메시지·회의·분담판이 따로 도는지, 호칭 저장, 숨긴 직원이 `@all`·멘션에서 빠지는지, 백업 JSON 내려받기/복구(재시작 후 유지), 예전 `store.json`(version 1) 호환
 - `test/bandwidth-test.js` — `Accept-Encoding: gzip` 이면 `/api/state`·`/api/messages`·정적 파일이 압축되어 전송 바이트가 절반 아래로 줄어드는지, `Accept-Encoding: identity`(감시 스크립트)에는 예전처럼 비압축으로 주는지, `gzip;q=0`·작은 응답은 압축하지 않는지, `Vary: Accept-Encoding`, `/api/pulse` 가 200바이트 안팎인지, 메시지 추가·삭제(지운 뒤 다시 넣기 포함)로 `msgRev`, 호칭·방 만들기로 `stateRev`, 회의 시작·종료로 `meetingsRev` 가 바뀌는지, `/api/messages`·`/api/state`·`/api/meetings` 가 같은 서명을 돌려주는지, `/api/backup` 비압축(감시 스크립트 호환)
 - `test/ui-test.js` — 필수 화면 요소·캐시 버스터 v=15·API 연결 정적 검사 + jsdom 이 있으면 방 만들기·분담판 펼치기/역할 저장·호칭 저장·직원 숨기기·방 지우기·회의 접기/라디오 선택·회의록 카드까지 실제로 클릭
@@ -539,7 +555,7 @@ npm run test:all
 | 작업방을 못 찾음 (`UNKNOWN_ROOM`) | 방이 지워졌거나 주소의 `?room=` 값이 틀렸습니다. 탭에서 방을 다시 고르세요 |
 | `403 ROOM_LOCKED` | 기본 방(비서실 지시·에이전트 채팅방)은 이름 변경·삭제가 막혀 있습니다 |
 | 알림이 안 와요 | 설정에서 **응답 알림 켜기** + **알림 권한 요청**을 허용해야 합니다. 탭이 앞에 있으면 알림 대신 채팅창에 바로 보입니다 |
-| 엑사원·엔비디아·그록이 `키 미설정` | 환경변수(`EXAONE_API_KEY` / `NVIDIA_API_KEY` / `GROQ_API_KEY`)를 넣고 다시 시작하면 자동 합류합니다. 숨겨 두었다면 설정에서 **다시 보이기** |
+| 엑사원·엔비디아·그록·오픈라우터가 `키 미설정` | 환경변수(`EXAONE_API_KEY` / `NVIDIA_API_KEY` / `GROQ_API_KEY` / `OPENROUTER_API_KEY`)를 넣고 다시 시작하면 자동 합류합니다. 숨겨 두었다면 설정에서 **다시 보이기** |
 | `확인됨`이 안 뜸 | 에이전트가 `GET /api/messages?room=directive&agent=자기id`로 지시를 조회해야 표시됨 |
 | 한글이 깨짐 | 터미널을 UTF‑8로 설정하고, `data/store.json`을 UTF‑8로 저장 |
 
