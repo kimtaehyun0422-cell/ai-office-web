@@ -113,7 +113,7 @@ const OPENROUTER_MAX_REPLY = 1500;
 // 무료 라우터가 추론 모델을 고를 때가 있어, 본문이 잘리면 예비 모델로 한 번 더 부릅니다.
 // 환경변수로 예비 모델을 정했다고 해도, 아래 기본값은 항상 맨 뒤에 붙여 둡니다.
 // (예전 세션에서 환경변수를 비워 두어 예비 모델이 하나도 없던 적이 있습니다)
-const OPENROUTER_FALLBACK_BUILTIN = ['google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-lightning:free'];
+const OPENROUTER_FALLBACK_BUILTIN = ['nvidia/nemotron-3.5-lightning:free', 'google/gemma-4-31b-it:free'];
 const OPENROUTER_FALLBACK_MODELS = String(process.env.OPENROUTER_MODEL_FALLBACKS
   || 'google/gemma-4-31b-it:free,nvidia/nemotron-3.5-lightning:free')
   .split(',').map((s) => s.trim()).filter(Boolean)
@@ -3335,8 +3335,8 @@ const TEAM_MEMBER = {
     focus: '다른 모델의 각도, 대안 아이디어, 넷이 놓친 시선',
     temperature: 0.75,
     // 무료 라우터가 추론 모델을 고를 때가 있어 추론 토큰이 본문을 비웁니다.
-    // 1024 는 추론에 다 써서 답이 비었고, 3072 는 기다림이 40초를 넘겼습니다. 그 사이값.
-    maxOutputTokens: 2048,
+    // 1024·2048 로는 추론에 다 써서 답이 비었습니다. 넉넉히 주고, 그래도 잘리면 예비 모델로 넘깁니다.
+    maxOutputTokens: 4096,
     brief: [
       '[네 몫] 확장 시선과 대안.',
       '- 첫 줄에 네 결론 한 줄.',
