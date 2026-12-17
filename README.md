@@ -434,6 +434,18 @@ OFFICE_KEY=내비밀키 node server.js
 - 파일이 깨져 읽을 수 없으면 서버가 `data/store.json.broken-날짜.json`으로 백업하고 새로 시작합니다.
 - 최근 **2,000개** 메시지만 보관합니다. (방이 여러 개면 전체 메시지 기준입니다)
 
+### 🪫 대역폭 아끼기 (Render 무료 플랜 5GB)
+
+화면을 켜 두기만 해도 대역폭이 사라지던 부분을 두 가지로 줄였습니다. (2026-12-17)
+
+- **경량 폴링 `/api/pulse`** — 예전에는 화면이 2초마다 `/api/messages?room=…&limit=300`(약 250KB)을 통째로 받았습니다. 지금은 3초마다 `GET /api/pulse?room=…`(200바이트 안팎)로 **바뀐 게 있는지만** 확인하고, 실제로 바뀌었을 때만 본문을 받습니다.
+  - `msgRev` — 그 방 메시지가 추가·삭제되면 바뀜 (개수·마지막 id·id 합계)
+  - `stateRev` — 직원 명단·설정·방 목록·회의 진행이 바뀌면 바뀜
+  - `meetingsRev` — 회의록이 바뀌면 바뀜
+  - 탭이 가려져 있으면(`document.hidden`) 폴링을 쉽니다. 서버가 `/api/pulse` 를 모르면 자동으로 예전 방식으로 돌아갑니다.
+- **gzip 압축** — `Accept-Encoding: gzip` 인 요청에는 1KB 넘는 JSON·HTML·JS·CSS 응답을 `zlib` 로 압축해 보냅니다. (실측: `/api/state` 12.4KB → 2.2KB, `/api/messages` 40건 22.5KB → 1.0KB, `app.js` 101KB → 27KB)
+- 감시 스크립트(`check.sh`)처럼 `Accept-Encoding: identity` 로 요청하는 쪽에는 예전처럼 비압축으로 응답합니다.
+
 ---
 
 ## 6. 폴더 구조
@@ -464,6 +476,7 @@ ai-office-web/
 │  ├─ ai-staff-test.js    # 엑사원·엔비디아 단위 + 모의 서버 통합 테스트
 │  ├─ groq-test.js        # 그록(Groq) 단위 + 모의 Groq 서버 통합 테스트
 │  ├─ rooms-test.js       # 멀티 룸·업무 분담판·호칭·숨기기·백업/복구·예전 저장소 호환
+│  ├─ bandwidth-test.js   # 대역폭 절감 — gzip 압축·identity 비압축·경량 폴링(/api/pulse)
 │  └─ ui-test.js          # 화면 정적 검사 + jsdom 클릭 테스트 (있으면)
 └─ docs/                  # 미리보기 이미지
 ```
@@ -483,6 +496,7 @@ node test/order-test.js       # 회의 기본 순서·숨기기
 node test/meeting-guard-test.js  # 회의 멈춤 방지(첫 발언·실패 시 넘김)
 node test/ui-test.js          # 화면
 node test/team-run-test.js    # AI 원팀(/api/team-run) — 자동 배분·병렬 호출·비동기 실행
+node test/bandwidth-test.js   # 대역폭 절감 — gzip 압축·경량 폴링(/api/pulse)
 # 전체를 한 번에
 npm run test:all
 ```
@@ -497,6 +511,7 @@ npm run test:all
 - `test/ai-staff-test.js` — 엑사원·엔비디아의 주소·`Authorization: Bearer` 헤더·모델·본문(`reasoning_effort`, `max_tokens`), `reasoning_content` 를 답으로 쓰지 않는지, @멘션·@all·회의 차례, 호칭·방 이름·담당 역할이 시스템 프롬프트에 실리는지, 예비 모델 재시도, 오류에도 서버가 사는지, 키가 없을 때 조용히 꺼지는지
 - `test/groq-test.js` — 그록의 주소·`Authorization: Bearer` 헤더·모델(`openai/gpt-oss-120b`)·본문(`max_completion_tokens`, gpt-oss 전용 `reasoning_effort`), `reasoning` 필드를 답으로 쓰지 않는지, `@그록`·`@groq`·`@all`·회의 차례, 기존 다섯 명의 회의 순서를 깨지 않는지, 예비 모델(`openai/gpt-oss-20b`) 재시도, 429·오류에도 서버가 사는지, 키가 없을 때 조용히 꺼지는지
 - `test/rooms-test.js` — 기존 `rooms.directive.lastId`/`meeting` 모양 유지, 작업방 만들기·이름 바꾸기·지우기, 기본 방 보호, 방마다 메시지·회의·분담판이 따로 도는지, 호칭 저장, 숨긴 직원이 `@all`·멘션에서 빠지는지, 백업 JSON 내려받기/복구(재시작 후 유지), 예전 `store.json`(version 1) 호환
+- `test/bandwidth-test.js` — `Accept-Encoding: gzip` 이면 `/api/state`·`/api/messages`·정적 파일이 압축되어 전송 바이트가 절반 아래로 줄어드는지, `Accept-Encoding: identity`(감시 스크립트)에는 예전처럼 비압축으로 주는지, `gzip;q=0`·작은 응답은 압축하지 않는지, `Vary: Accept-Encoding`, `/api/pulse` 가 200바이트 안팎인지, 메시지 추가·삭제(지운 뒤 다시 넣기 포함)로 `msgRev`, 호칭·방 만들기로 `stateRev`, 회의 시작·종료로 `meetingsRev` 가 바뀌는지, `/api/messages`·`/api/state`·`/api/meetings` 가 같은 서명을 돌려주는지, `/api/backup` 비압축(감시 스크립트 호환)
 - `test/ui-test.js` — 필수 화면 요소·캐시 버스터 v=15·API 연결 정적 검사 + jsdom 이 있으면 방 만들기·분담판 펼치기/역할 저장·호칭 저장·직원 숨기기·방 지우기·회의 접기/라디오 선택·회의록 카드까지 실제로 클릭
 - 붙여넣기·끌어다 놓기 첨부, 390px/1280px 레이아웃은 브라우저(Chromium)에서 직접 확인했습니다. (`docs/*.png` 스크린샷)
 - `test/order-test.js` — 옛 기본 순서 마이그레이션, 숨긴 직원 제외, 새 기본 순서로 시작

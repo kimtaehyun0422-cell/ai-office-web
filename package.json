@@ -17,7 +17,8 @@
     "test:guard": "node test/meeting-guard-test.js",
     "test:ui": "node test/ui-test.js",
     "test:team": "node test/team-run-test.js",
-    "test:all": "node test/smoke-test.js && node test/mention-test.js && node test/gemini-test.js && node test/ai-staff-test.js && node test/groq-test.js && node test/rooms-test.js && node test/order-test.js && node test/meeting-guard-test.js && node test/ui-test.js && node test/team-run-test.js"
+    "test:bandwidth": "node test/bandwidth-test.js",
+    "test:all": "node test/smoke-test.js && node test/mention-test.js && node test/gemini-test.js && node test/ai-staff-test.js && node test/groq-test.js && node test/rooms-test.js && node test/order-test.js && node test/meeting-guard-test.js && node test/ui-test.js && node test/team-run-test.js && node test/bandwidth-test.js"
   },
   "engines": {
     "node": ">=18"

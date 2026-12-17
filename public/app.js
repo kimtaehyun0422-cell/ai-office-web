@@ -40,6 +40,13 @@ const S = {
   sig: {},
   rendered: {},
   primed: {},
+  // 경량 폴링(/api/pulse) 서명 기억 — 바뀜을 확인한 뒤에만 실제 내용을 받습니다.
+  msgRev: {},
+  stateRev: '',
+  meetingsRev: '',
+  pulseBusy: false,
+  pulseFails: 0,
+  pulseOff: false,
   seen: new Set(),
   sending: false,
   keyWarned: false,
@@ -685,6 +692,8 @@ async function loadState() {
     S.office = data.office || null;
     S.meetings = data.meetingsByRoom || {};
     S.meeting = data.meeting || meetingOf('chat');
+    if (data.stateRev) S.stateRev = data.stateRev;
+    if (data.meetingsRev) S.meetingsRev = data.meetingsRev;
     ensureSelected();
     ensureRoom();
     setServerPill(true, data.office && data.office.demo ? '데모 모드' : '서버 연결됨');
@@ -707,6 +716,7 @@ async function loadMessages(room) {
     const data = await api('/api/messages?room=' + encodeURIComponent(room) + '&limit=300');
     const list = data.messages || [];
     const first = !S.primed[room];
+    if (data.msgRev) S.msgRev[room] = String(data.msgRev);
     S.msgs[room] = list;
     if (data.meeting) {
       S.meetings[room] = data.meeting;
@@ -1796,6 +1806,7 @@ async function loadMeetings(force) {
   try {
     const data = await api('/api/meetings?limit=40');
     S.meetingsLog = Array.isArray(data.meetings) ? data.meetings : [];
+    if (data.meetingsRev) S.meetingsRev = String(data.meetingsRev);
     renderMinutes();
   } catch (err) {
     const list = $('#minutesList');
@@ -2618,7 +2629,53 @@ function renderTurnOptions(kind) {
   }
 }
 
-function startPolling() {
+/* ------------------------------ 경량 폴링 ------------------------------ */
+/*
+ * 예전에는 2초마다 방의 말풍선 300개(약 250KB)를 통째로 받아서, 화면을 켜 두기만 해도
+ * Render 무료 대역폭(월 5GB)을 시간당 수백 MB씩 썼습니다.
+ * 지금은 3초마다 /api/pulse(200바이트 안팎)로 "바뀌었나"만 확인하고,
+ * 메시지·설정·회의록이 실제로 바뀐 때만 본문을 받습니다. (탭이 가려져 있으면 쉼)
+ */
+
+const PULSE_MS = 3000;
+const PULSE_FAIL_LIMIT = 5;
+
+async function pollPulse() {
+  if (document.hidden) return;
+  if (S.pulseOff || S.pulseBusy) return;
+  S.pulseBusy = true;
+  // 회의록 화면에서는 표시 중인 방이 없으니 chat 방 신호로 서버 상태를 봅니다.
+  const watchRoom = S.room === MINUTES_ROOM ? 'chat' : (S.room || 'directive');
+  try {
+    const data = await api('/api/pulse?room=' + encodeURIComponent(watchRoom));
+    S.pulseFails = 0;
+    const room = data.room || watchRoom;
+    const msgRev = String(data.msgRev || '');
+    if (msgRev && S.msgRev[room] !== msgRev) {
+      S.msgRev[room] = msgRev;
+      if (S.room !== MINUTES_ROOM && room === S.room) await loadMessages(room);
+    }
+    if (data.stateRev && data.stateRev !== S.stateRev) {
+      S.stateRev = data.stateRev;
+      await loadState();
+    }
+    if (data.meetingsRev && String(data.meetingsRev) !== S.meetingsRev) {
+      S.meetingsRev = String(data.meetingsRev);
+      if (S.room === MINUTES_ROOM) await loadMeetings(true);
+    }
+  } catch (err) {
+    S.pulseFails = (S.pulseFails || 0) + 1;
+    // 서버가 예전 버전(/api/pulse 없음)이거나 계속 실패하면 예전 폴링으로 돌아갑니다.
+    if (S.pulseFails >= PULSE_FAIL_LIMIT) fallBackToLegacyPolling();
+  } finally {
+    S.pulseBusy = false;
+  }
+}
+
+function fallBackToLegacyPolling() {
+  if (S.pulseOff) return;
+  S.pulseOff = true;
+  if (S.pulseTimer) clearInterval(S.pulseTimer);
   setInterval(() => {
     if (document.hidden) return;
     loadMessages(S.room);
@@ -2631,6 +2688,10 @@ function startPolling() {
     if (document.hidden || S.room !== MINUTES_ROOM) return;
     loadMeetings();
   }, 6000);
+}
+
+function startPolling() {
+  S.pulseTimer = setInterval(pollPulse, PULSE_MS);
 }
 
 function init() {

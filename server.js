@@ -8,13 +8,15 @@
  * 포트: PORT 환경변수 (기본 3000)
  * 데이터: data/store.json
  *
- * 외부 패키지 없이 http, fs, path 만 사용합니다.
+ * 외부 패키지 없이 http, fs, path, zlib 만 사용합니다.
  */
 
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+// 응답 압축(gzip)은 Node 내장 zlib 만 씁니다. (무료 Render 대역폭 절감)
+const zlib = require('zlib');
 // 화면(public/app.js)과 같은 @멘션 규칙을 쓰기 위해 공용 모듈을 불러옵니다.
 const Mentions = require('./public/mentions.js');
 // Google Gemini 직원(제미나이) — 순수 fetch 로만 부릅니다. (외부 패키지 없음)
@@ -1550,7 +1552,7 @@ function meetingLogList(url) {
     .filter((e) => e && typeof e === 'object' && (!room || e.room === room))
     .map(meetingLogView);
   all.sort((a, b) => Date.parse(b.startedAt || 0) - Date.parse(a.startedAt || 0));
-  return { ok: true, meetings: all.slice(0, limit), total: all.length };
+  return { ok: true, meetings: all.slice(0, limit), total: all.length, meetingsRev: meetingsSignature() };
 }
 
 function finishMeeting(roomId, reason) {
@@ -1670,6 +1672,15 @@ function roomSummary(room) {
     lastAt: last ? last.createdAt : null,
     lastTime: last ? timeLabel(last.createdAt) : null
   };
+}
+
+// 방 하나의 메시지 서명 (개수-마지막id-id합계). 추가·삭제 모두 값이 바뀝니다.
+function messageRevOf(stats) {
+  return stats.count + '-' + stats.lastId + '-' + stats.sum;
+}
+
+function roomMessageRev(room) {
+  return messageRevOf(messageSignatures().get(String(room)) || { count: 0, lastId: 0, sum: 0 });
 }
 
 /* ------------------------------ 업무 분담판 ------------------------------ */
@@ -1858,40 +1869,168 @@ function publicState() {
     // 예전 이름: 방별 { count, lastId } 오브젝트 맵 (rooms.directive.lastId)
     rooms: roomsMap,
     roomList,
-    maxRooms: MAX_ROOMS
+    maxRooms: MAX_ROOMS,
+    // 화면 폴링용 서명: /api/pulse 응답과 같은 값이라, 화면이 불필요한 재조회를 건너뛸 수 있습니다.
+    stateRev: stateSignature(),
+    meetingsRev: meetingsSignature()
   };
+}
+
+/* -------------------------- 경량 폴링 (pulse) -------------------------- */
+/*
+ * 화면이 2초마다 /api/messages(약 250KB)를 통째로 받아 대역폭을 다 쓰던 것을 줄이기 위한
+ * "바뀌었나?" 확인용 초경량 응답(200바이트 안팎)입니다. 실제 내용은 바뀔 때만 받습니다.
+ *   msgRev      — 그 방의 메시지가 추가·삭제되면 바뀝니다. (개수·마지막 id·id 합계)
+ *   stateRev    — 직원 명단·설정·방 목록·회의 진행이 바뀌면 바뀝니다.
+ *   meetingsRev — 회의록 목록이 바뀌면 바뀝니다.
+ */
+
+function messageSignatures() {
+  const per = new Map();
+  for (const m of store.messages) {
+    let s = per.get(m.room);
+    if (!s) {
+      s = { count: 0, lastId: 0, sum: 0 };
+      per.set(m.room, s);
+    }
+    s.count += 1;
+    if (m.id > s.lastId) s.lastId = m.id;
+    s.sum += m.id;
+  }
+  return per;
+}
+
+function shortHash(text) {
+  return crypto.createHash('sha1').update(String(text)).digest('hex').slice(0, 10);
+}
+
+function stateSignature() {
+  const parts = [];
+  const at = nowMs();
+  parts.push(JSON.stringify(officeSettings()));
+  for (const a of store.agents) {
+    // 마지막 확인 시각은 분 단위로만 반영해, 심박이 올 때마다 화면을 다시 받지 않게 합니다.
+    // online 여부도 넣어, 심박이 끊겨 접속 표시가 바뀔 때는 화면이 새로 받습니다.
+    const bucket = a.lastSeen ? Math.floor(Date.parse(a.lastSeen) / 60000) : 0;
+    parts.push([a.id, a.name, a.role, a.emoji, a.heartbeatSec, bucket, isOnline(a, at) ? 1 : 0, isAgentHidden(a.id) ? 1 : 0].join('~'));
+  }
+  for (const r of store.roomList || []) {
+    parts.push([r.id, r.name, r.emoji, r.type || '', JSON.stringify(r.assignments || {})].join('~'));
+  }
+  for (const id of Object.keys(store.meetings || {})) {
+    const mt = store.meetings[id] || {};
+    parts.push([id, mt.active ? 1 : 0, mt.turnCount || 0, mt.maxTurns || 0,
+      mt.nextAgentId || '', mt.startedAt || '', mt.endedAt || '', mt.agenda || ''].join('~'));
+  }
+  return shortHash(parts.join('|'));
+}
+
+function meetingsSignature() {
+  const log = Array.isArray(store.meetingLog) ? store.meetingLog : [];
+  if (!log.length) return '0';
+  return shortHash(log.slice(-12).map((e) => [
+    e.id, e.roomId || e.room || '', e.status || '', e.endedAt || e.startedAt || '',
+    (e.turns || e.speeches || []).length
+  ].join('~')).join('|'));
+}
+
+function getPulse(req, res, url) {
+  normalize();
+  const room = String(url.searchParams.get('room') || 'chat');
+  if (!isKnownRoom(room)) {
+    return fail(res, 400, 'UNKNOWN_ROOM', 'room 은 directive, chat 또는 만든 작업방 id 이어야 합니다.', {
+      rooms: (store.roomList || []).map((r) => r.id)
+    });
+  }
+  const stats = messageSignatures().get(room) || { count: 0, lastId: 0, sum: 0 };
+  const mt = meetingViewFor(room);
+  const payload = JSON.stringify({
+    ok: true,
+    room,
+    msgRev: messageRevOf(stats),
+    count: stats.count,
+    lastId: stats.lastId,
+    stateRev: stateSignature(),
+    meetingsRev: meetingsSignature(),
+    meeting: {
+      active: !!mt.active,
+      turn: mt.turnCount,
+      maxTurns: mt.maxTurns,
+      next: mt.nextAgentId || null
+    }
+  });
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(payload),
+    'Cache-Control': 'no-store',
+    'Vary': 'Accept-Encoding'
+  });
+  if (req.method === 'HEAD') return res.end();
+  res.end(payload);
 }
 
 /* ------------------------------- HTTP 도우미 ------------------------------- */
 
-function sendJson(res, status, data) {
+// 이 크기보다 큰 응답만 gzip 으로 압축합니다. (작은 응답은 압축 이득이 없습니다)
+const GZIP_MIN_BYTES = 1024;
+
+// Accept-Encoding 을 살펴 gzip 으로 보내도 되는지 판단합니다.
+//  - gzip;q=0 처럼 명시적으로 거부하면 압축하지 않습니다.
+//  - 'identity' 만 있는 요청(감시 스크립트 등)은 그대로 비압축으로 응답합니다.
+function acceptsGzip(req) {
+  const header = String((req.headers && req.headers['accept-encoding']) || '');
+  if (!header) return false;
+  let star = false;
+  for (const part of header.split(',')) {
+    const bits = part.trim().split(';');
+    const name = String(bits[0] || '').trim().toLowerCase();
+    if (!name) continue;
+    let q = 1;
+    for (const param of bits.slice(1)) {
+      const m = /^\s*q\s*=\s*([0-9.]+)\s*$/i.exec(param);
+      if (m) q = Number(m[1]);
+    }
+    if (name === 'gzip' || name === 'x-gzip') {
+      if (q > 0) return true;
+      return false;
+    }
+    if (name === '*') star = q > 0;
+  }
+  return star;
+}
+
+// 모든 응답은 이 한 곳을 지나갑니다. (헤더·길이·압축을 한 번에 맞춥니다)
+// 함수 이름 첫 인자(req)를 생략해도 res.req 로 원래 요청을 찾아 압축 여부를 정합니다.
+function sendBody(req, res, status, rawBody, contentType, extraHeaders) {
+  const request = (req && req.headers) ? req : (res && res.req) || {};
+  const body = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody), 'utf8');
+  const headers = Object.assign({ 'Cache-Control': 'no-store' }, extraHeaders || {});
+  headers['Content-Type'] = contentType;
+  headers['Vary'] = headers['Vary'] || 'Accept-Encoding';
+
+  let out = body;
+  if (body.length >= GZIP_MIN_BYTES && acceptsGzip(request)) {
+    // 압축은 CPU 를 조금 쓰지만, 무료 플랜의 월 5GB 대역폭을 크게 아낍니다.
+    out = zlib.gzipSync(body, { level: zlib.constants.Z_DEFAULT_COMPRESSION });
+    headers['Content-Encoding'] = 'gzip';
+  }
+  headers['Content-Length'] = out.length;
+  res.writeHead(status, headers);
+  if (request.method === 'HEAD') return res.end();
+  res.end(out);
+}
+
+function sendJson(res, status, data, req) {
   const body = JSON.stringify(data, null, 2);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(body),
-    'Cache-Control': 'no-store'
-  });
-  res.end(body);
+  sendBody(req || {}, res, status, body, 'application/json; charset=utf-8');
 }
 
-function sendHtml(res, status, html) {
-  const body = Buffer.from(html, 'utf8');
-  res.writeHead(status, {
-    'Content-Type': 'text/html; charset=utf-8',
-    'Content-Length': body.length,
-    'Cache-Control': 'no-store'
-  });
-  res.end(body);
+function sendHtml(res, status, html, req) {
+  sendBody(req || {}, res, status, html, 'text/html; charset=utf-8');
 }
 
-function sendText(res, status, text) {
-  const body = Buffer.from(text, 'utf8');
-  res.writeHead(status, {
-    'Content-Type': 'text/plain; charset=utf-8',
-    'Content-Length': body.length,
-    'Cache-Control': 'no-store'
-  });
-  res.end(body);
+function sendText(res, status, text, req) {
+  sendBody(req || {}, res, status, text, 'text/plain; charset=utf-8');
 }
 
 function fail(res, status, code, message, extra) {
@@ -2016,6 +2155,11 @@ async function handle(req, res) {
 
   if (pathname === '/api/messages' && (method === 'GET' || method === 'HEAD')) {
     return getMessages(req, res, url);
+  }
+
+  // 화면 폴링용 초경량 변경 감지 (실제 내용은 바뀔 때만 따로 받습니다)
+  if (pathname === '/api/pulse' && (method === 'GET' || method === 'HEAD')) {
+    return getPulse(req, res, url);
   }
 
   if (pathname === '/api/messages' && method === 'POST') {
@@ -2249,6 +2393,7 @@ function getMessages(req, res, url) {
     count: filtered.length,
     lastId,
     roomLastId: roomLast,
+    msgRev: roomMessageRev(room),
     hasMore: roomLast > lastId,
     messages: filtered.map(messageView),
     meeting: meetingViewFor(room),
@@ -2966,14 +3111,9 @@ function backupPayload() {
 function getBackup(req, res) {
   const payload = backupPayload();
   const body = JSON.stringify(payload, null, 2);
-  res.writeHead(200, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(body),
-    'Cache-Control': 'no-store',
+  sendBody(req, res, 200, body, 'application/json; charset=utf-8', {
     'Content-Disposition': contentDisposition('attachment', backupFileName())
   });
-  if (req.method === 'HEAD') return res.end();
-  res.end(body);
 }
 
 async function postRestore(req, res) {
@@ -3862,13 +4002,9 @@ function serveStatic(req, res, pathname) {
       return sendHtml(res, 404, notFoundHtml());
     }
     const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, {
-      'Content-Type': MIME[ext] || 'application/octet-stream',
-      'Content-Length': data.length,
-      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=60'
+    sendBody(req, res, 200, data, MIME[ext] || 'application/octet-stream', {
+      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300'
     });
-    if (req.method === 'HEAD') return res.end();
-    res.end(data);
   });
 }
 
@@ -3892,10 +4028,11 @@ function guideJson(req, url) {
     agents: guideIntroAgents(),
     autoRunAgents: autoAgents.filter((a) => autoEnabledHere(a)).map((a) => a.id),
     mentions: mentionGuide(),
-    polling: { heartbeatSeconds: DEFAULT_HEARTBEAT, recommendMessagePollSeconds: 5 },
+    polling: { heartbeatSeconds: DEFAULT_HEARTBEAT, recommendMessagePollSeconds: 5, pulseSeconds: 3 },
     limits: { maxTextLength: MAX_TEXT, maxAgents: MAX_AGENTS, maxUploadBytes: MAX_UPLOAD_BYTES, maxAttachments: MAX_ATTACHMENTS },
     endpoints: [
       { method: 'GET', path: '/api/state', description: '에이전트 목록, 마지막 확인 시각, 회의 상태를 조회합니다.' },
+      { method: 'GET', path: '/api/pulse?room=directive|chat', description: '바뀐 게 있는지만 확인하는 초경량 응답(200바이트 안팎)입니다. msgRev(그 방 메시지)·stateRev(직원·설정·방·회의)·meetingsRev(회의록) 서명이 바뀌었을 때만 /api/messages·/api/state·/api/meetings 를 다시 받으면 됩니다. 큰 응답은 Accept-Encoding: gzip 이면 압축해서 보냅니다.' },
       { method: 'GET', path: '/api/messages?room=directive|chat&since=<id>&agent=<agentId>&limit=<n>&unread=1', description: '새 메시지를 조회합니다. agent 를 넣으면 그 에이전트에게 온 지시와 그 에이전트의 발언만 돌아오고, 지시는 확인됨으로 표시됩니다. unread=1 은 미확인 지시만 돌려줍니다. 각 메시지의 mentions 배열과 mentionAll 은 그 메시지가 누구를 불렀는지(@멘션) 알려 줍니다. attachments 배열에는 사진·파일 주소가 들어 있습니다.' },
       { method: 'POST', path: '/api/messages', description: '메시지를 보냅니다. 본문: { room, sender, target, text, isAgent, attachments } — 비서실 지시에 @all 이나 @이름(@멘션)을 넣으면 그 에이전트들에게 각각 따로 전달되고, 보낸 뒤 mentions 에 부른 이름이 담겨 돌아옵니다. attachments 는 [{ name, url, mimeType, size }] 이고, 파일만 보낼 때는 text 를 비워도 됩니다.' },
       { method: 'POST', path: '/api/upload', description: '사진·파일을 올립니다. 본문: { filename, mimeType, dataBase64 } (최대 ' + MAX_UPLOAD_LABEL + '). 돌아온 file.url 을 attachments 에 넣어 메시지로 보내면 상대가 읽습니다.' },
@@ -4166,6 +4303,7 @@ function guideHtml(req, url) {
 function apiTable() {
   const rows = [
     ['GET', '/api/state', '에이전트 목록, 마지막 확인 시각, 회의 상태, @멘션 규칙'],
+    ['GET', '/api/pulse?room=&lt;room&gt;', '바뀐 것만 확인하는 초경량 응답 (msgRev · stateRev · meetingsRev 서명)'],
     ['GET', '/api/messages?room=directive|chat&amp;since=&lt;id&gt;&amp;agent=&lt;id&gt;', '새 메시지 조회 (since 이후, unread=1 가능, mentions·attachments 포함)'],
     ['POST', '/api/messages', '메시지 전송 { room, sender, target, text, isAgent, attachments } · @all / @이름 으로 대상 지정'],
     ['POST', '/api/upload', '사진·파일 업로드 { filename, mimeType, dataBase64 } → file.url'],
