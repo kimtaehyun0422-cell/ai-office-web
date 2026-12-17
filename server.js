@@ -3023,12 +3023,20 @@ async function postRestore(req, res) {
  * 댕댕 팀장이 일 하나를 받아 성격에 맞는 직원 2~3명(또는 전원)에게
  * 같은 지시를 각자의 역할 프롬프트로 나눠 주고, 답을 모아 돌려줍니다.
  *
- *   POST /api/team-run  { task, agents?, mode?: 'auto' | 'all', async? }
+ *   POST /api/team-run  { task, agents?, mode?: 'auto' | 'all', depth?: 'auto' | 'quick' | 'meeting', async? }
  *   GET  /api/team-run            편성표(역할·연결 상태·배분 규칙)
  *   GET  /api/team-run?job=<id>   비동기 실행의 진행/결과
  *
+ * depth (기본 'auto') — 지시를 보고 서버가 회의 깊이를 정합니다.
+ *   quick   : 1라운드만 (각자 역할로 답)
+ *   meeting : 1라운드 초안 → 2라운드 교차 반론·보완 회의
+ *   auto    : 추천·비교·계획·검수·정리·만들·원인·왜·어떻게 같은 신호나
+ *             25자 이상 복합 지시면 meeting, 짧은 확인·문구 요청이면 quick.
+ * 라운드가 끝나면 팀장(피클AI = 댕댕) 검수 최종안(final)을 만들어 붙입니다.
+ *
  * async:true 로 부르면 바로 jobId 를 주고, 결과는 GET 으로 받습니다.
  * (미니앱 백엔드는 한 요청에 10초밖에 못 기다리기 때문에 이 통로를 씁니다.)
+ * 진행 응답의 stage 는 'round1' | 'round2' | 'finalizing' | 'done' 입니다.
  * 오피스 대화(지시실·회의방)에는 아무것도 쓰지 않습니다.
  */
 
@@ -3038,6 +3046,16 @@ const TEAM_REPLY_MAX = 1500;
 const TEAM_JOB_TTL_MS = 10 * 60 * 1000;
 const TEAM_JOB_MAX = 20;
 const TEAM_WORKER_IDS = ['gemini', 'exaone', 'groq', 'nvidia'];
+const TEAM_DEPTHS = ['auto', 'quick', 'meeting'];
+const TEAM_DEPTH_DEFAULT = 'auto';
+const TEAM_MEETING_MIN_LENGTH = 25;
+// 추천·비교·계획·검수처럼 여러 각도를 합쳐야 하는 신호 (있으면 2라운드 교차 회의)
+const TEAM_MEETING_WORDS = [
+  '추천', '비교', '계획', '검수', '정리', '만들', '원인', '왜', '어떻게',
+  '분석', '검토', '판단', '전략', '대안', '설계', '일정', '예산', '견적', '정산', '반론', '고쳐', '수정', '준비'
+];
+// 최종안을 만들 모델 순서 (빠른 모델부터, 둘 다 실패하면 서버가 구조만 정리)
+const TEAM_FINAL_ORDER = ['groq', 'gemini'];
 
 // 직원별 몫(역할 프롬프트). 역할 이름은 미니앱 역할표와 같은 말을 씁니다.
 const TEAM_MEMBER = {
@@ -3218,6 +3236,47 @@ function pickTeam(task, mode) {
   };
 }
 
+// 회의 길이 결정 — 사용자가 횟수·시간을 정하지 않아도 지시 내용으로 판단합니다.
+function teamDepthPlan(task, depthParam) {
+  const wanted = TEAM_DEPTHS.indexOf(String(depthParam || '').toLowerCase()) >= 0
+    ? String(depthParam || '').toLowerCase()
+    : TEAM_DEPTH_DEFAULT;
+  if (wanted === 'quick') {
+    return { depth: 'quick', rounds: 1, reason: '빠른 답으로 지정되어 1라운드만 돕니다.' };
+  }
+  if (wanted === 'meeting') {
+    return { depth: 'meeting', rounds: 2, reason: '교차 회의로 지정되어 1라운드 초안 뒤 2라운드 교차 토론까지 돕니다.' };
+  }
+  const text = String(task || '').toLowerCase();
+  const hits = [];
+  for (const word of TEAM_MEETING_WORDS) {
+    if (text.indexOf(word) >= 0 && hits.indexOf(word) < 0) hits.push(word);
+  }
+  const len = String(task || '').trim().length;
+  if (hits.length) {
+    return {
+      depth: 'meeting',
+      rounds: 2,
+      reason: '지시에 "' + hits.slice(0, 3).join('·') + '" 신호가 있어 2라운드 교차 회의로 판단했습니다.'
+    };
+  }
+  if (len >= TEAM_MEETING_MIN_LENGTH) {
+    return {
+      depth: 'meeting',
+      rounds: 2,
+      reason: '지시가 ' + len + '자로 길고 여러 가지를 함께 물어 2라운드 교차 회의로 판단했습니다.'
+    };
+  }
+  return { depth: 'quick', rounds: 1, reason: '짧은 확인·문구 요청이라 1라운드로 충분하다고 판단했습니다.' };
+}
+
+// 한 줄로 눌러 담기 (프롬프트에 남의 답을 요약해 넣을 때)
+function teamBriefLine(text, max) {
+  const line = String(text || '').replace(/\s+/g, ' ').trim();
+  const limit = Number(max) > 0 ? Number(max) : 240;
+  return line.length > limit ? line.slice(0, limit - 1) + '…' : line;
+}
+
 function teamSystemPrompt(auto) {
   const meta = TEAM_MEMBER[auto.id] || {};
   const parts = [auto.module.SYSTEM_PROMPT];
@@ -3228,25 +3287,25 @@ function teamSystemPrompt(auto) {
   return parts.join('\n\n');
 }
 
-function teamRequestFor(auto, task) {
-  const meta = TEAM_MEMBER[auto.id] || {};
+// 직원 한 명에게 보낼 요청 (역할 프롬프트 + 이번 턴 지시)
+function teamRequest(auto, text, instruction, opts) {
+  const o = opts || {};
   const turn = {
     room: 'team',
     sender: 'user',
     senderName: userNickname(),
     isAgent: false,
-    text: task
+    text: String(text || '')
   };
-  const instruction = '위 지시를 네 담당 역할로만 지금 답해 줘. 한국어, 6~10줄, 결론 먼저.';
-  const temperature = Number.isFinite(Number(meta.temperature)) ? Number(meta.temperature) : 0.6;
-  const maxTokens = Number(meta.maxOutputTokens) > 0 ? Number(meta.maxOutputTokens) : 1024;
-  const systemPrompt = teamSystemPrompt(auto);
+  const temperature = Number.isFinite(Number(o.temperature)) ? Number(o.temperature) : 0.6;
+  const maxOutputTokens = Number(o.maxOutputTokens) > 0 ? Number(o.maxOutputTokens) : 1024;
+  const systemPrompt = o.systemPrompt || teamSystemPrompt(auto);
   if (auto.format === 'gemini') {
     return {
       contents: auto.module.appendInstruction(auto.module.buildContents([turn], { limit: 1 }), instruction),
       systemPrompt,
       temperature,
-      maxOutputTokens: maxTokens
+      maxOutputTokens
     };
   }
   return {
@@ -3254,8 +3313,213 @@ function teamRequestFor(auto, task) {
     instruction,
     systemPrompt,
     temperature,
-    maxOutputTokens: maxTokens
+    maxOutputTokens
   };
+}
+
+function teamRequestFor(auto, task) {
+  const meta = TEAM_MEMBER[auto.id] || {};
+  const instruction = '위 지시를 네 담당 역할로만 지금 답해 줘. 한국어, 6~10줄, 결론 먼저.';
+  return teamRequest(auto, task, instruction, {
+    temperature: meta.temperature,
+    maxOutputTokens: Number(meta.maxOutputTokens) > 0 ? Number(meta.maxOutputTokens) : 1024
+  });
+}
+
+/* ---- 2라운드: 서로의 초안을 읽고 반론·보완·합의만 짧게 ---- */
+
+function teamRound2Text(auto, task, round1) {
+  const mine = (round1 || []).find((c) => c && c.id === auto.id);
+  const others = (round1 || []).filter((c) => c && c.id !== auto.id && c.ok && c.text);
+  const lines = [];
+  lines.push('[2라운드 · 교차 회의] 같은 지시로 직원들이 1라운드 초안을 냈다. 이제 서로의 초안을 견주어 짧게만 말한다.');
+  lines.push('지시: ' + teamBriefLine(task, 400));
+  if (mine && mine.text) lines.push('내 1라운드 요점: ' + teamBriefLine(mine.text, 300));
+  if (others.length) {
+    lines.push('다른 직원 1라운드 요점:');
+    for (const c of others) {
+      lines.push('- ' + (c.name || c.id) + (c.role ? '(' + c.role + ')' : '') + ': ' + teamBriefLine(c.text, 220));
+    }
+  } else {
+    lines.push('다른 직원 요점: (아직 없음 — 내 초안을 스스로 반박해 보완한다)');
+  }
+  lines.push('[지금 할 일] 3~5줄로만 답한다.');
+  lines.push('1) 동의하는 점 / 2) 모순되거나 빠진 점(숫자·일정·변수) / 3) 내가 보완할 것 / 4) 최종적으로 밀고 싶은 한 줄.');
+  lines.push('인사·자기소개·다른 직원에게 말 거는 것 없이 한국어로 짧게. 없는 값을 지어내지 않는다.');
+  return lines.join('\n');
+}
+
+function teamRound2RequestFor(auto, task, round1) {
+  const meta = TEAM_MEMBER[auto.id] || {};
+  const systemPrompt = teamSystemPrompt(auto) + '\n\n[2라운드] 지금은 교차 회의 차례다. 네 초안을 그대로 반복하지 말고, 다른 직원의 요점과 견주어 반론·보완·합의만 3~5줄로 쓴다.';
+  const temperature = Math.min(Number.isFinite(Number(meta.temperature)) ? Number(meta.temperature) : 0.5, 0.6);
+  return teamRequest(auto, teamRound2Text(auto, task, round1), '위 교차 회의 지시에 지금 답해 줘. 3~5줄.', {
+    temperature,
+    maxOutputTokens: 700,
+    systemPrompt
+  });
+}
+
+/* ---- 최종안: 팀장(피클AI = 댕댕)이 회의를 검수해 하나로 정리 ---- */
+
+const TEAM_FINAL_SYSTEM = [
+  "너는 AI 오피스의 팀장 '피클AI'(애칭 댕댕)이다. [팀장 검수 최종안]",
+  '- 직원들의 1·2라운드 발언을 읽고, 사용자가 바로 쓸 수 있는 최종안 하나로 정리한다.',
+  '- 결정 사항과 실행 순서만 남긴다. 인사말·자기소개·회의를 새로 여는 말은 쓰지 않는다.',
+  '- 서로 모순되는 지적과 빠진 변수는 consensus 에 짚어 준다.',
+  '- 확인되지 않은 값은 지어내지 않고 "확인 필요"로 적는다.',
+  '- 답은 설명이나 코드블록 표시(```) 없이 JSON 하나만 출력한다.'
+].join('\n');
+
+const TEAM_FINAL_SHAPE = '{"summary":"한 줄 핵심 결론","consensus":["결정 사항·주의점(모순·빠진 변수 포함) 2~5개"],"steps":[{"when":"today","text":"오늘 바로 할 일"},{"when":"later","text":"나중에 할 일"}],"needsToolWork":["날씨 조회·이미지 생성·전화/예약·파일 수정처럼 외부 도구가 필요한 항목"]}';
+
+function teamFinalText(task, rounds) {
+  const lines = [];
+  lines.push('[팀장 검수] 아래 회의 결과를 읽고 최종안 하나로 정리한다.');
+  lines.push('지시: ' + teamBriefLine(task, 500));
+  for (const round of rounds || []) {
+    const cards = (round.agents || []).filter((c) => c && c.ok && c.text);
+    if (!cards.length) continue;
+    lines.push('');
+    lines.push('== ' + round.label + ' ==');
+    for (const c of cards) {
+      lines.push('· ' + (c.name || c.id) + (c.role ? '(' + c.role + ')' : '') + ': ' + teamBriefLine(c.text, 600));
+    }
+  }
+  lines.push('');
+  lines.push('[출력] 아래 모양의 JSON 하나만. 코드블록 없이.');
+  lines.push(TEAM_FINAL_SHAPE);
+  lines.push('외부 도구가 필요한 일이 없으면 needsToolWork 는 []. steps 는 3~6개, 오늘 할 일을 먼저.');
+  return lines.join('\n');
+}
+
+function teamFinalRequestFor(auto, task, rounds) {
+  const nick = userNickname();
+  const systemPrompt = TEAM_FINAL_SYSTEM + (nick && nick !== DEFAULT_NICKNAME ? '\n사용자를 부를 때는 "' + nick + '"이라고 부른다.' : '');
+  return teamRequest(auto, teamFinalText(task, rounds), '위 회의 결과로 팀장 최종안 JSON 만 출력해 줘.', {
+    temperature: 0.3,
+    maxOutputTokens: 1000,
+    systemPrompt
+  });
+}
+
+function teamParseJson(text) {
+  let raw = String(text || '').trim();
+  if (!raw) return null;
+  raw = raw.replace(/^```(?:json)?/i, '').replace(/```$/,'').trim();
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(raw.slice(start, end + 1));
+  } catch (_) {
+    return null;
+  }
+}
+
+function teamStepWhen(value, text) {
+  const w = String(value || '').toLowerCase();
+  if (w === 'later' || w === 'after' || w === 'tomorrow' || /나중|다음|차후|이후|내일/.test(w)) return 'later';
+  if (w === 'today' || w === 'now') return 'today';
+  return /나중|다음에|차후|이후|내일/.test(String(text || '')) ? 'later' : 'today';
+}
+
+function teamNormalizeFinal(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const summary = String(data.summary || data.conclusion || data.oneLine || '').trim().slice(0, 300);
+  const consensus = (Array.isArray(data.consensus) ? data.consensus : (data.consensus ? [data.consensus] : []))
+    .map((x) => String(x === null || x === undefined ? '' : x).trim())
+    .filter(Boolean)
+    .slice(0, 6);
+  const steps = (Array.isArray(data.steps) ? data.steps : [])
+    .map((s) => {
+      if (typeof s === 'string') return { when: teamStepWhen('', s), text: s.trim() };
+      if (!s || typeof s !== 'object') return null;
+      const text = String(s.text || s.todo || s.step || '').trim();
+      if (!text) return null;
+      return { when: teamStepWhen(s.when, text), text };
+    })
+    .filter(Boolean)
+    .slice(0, 8);
+  const needsToolWork = (Array.isArray(data.needsToolWork) ? data.needsToolWork : (data.needsToolWork ? [data.needsToolWork] : []))
+    .map((x) => String(x === null || x === undefined ? '' : x).trim())
+    .filter(Boolean)
+    .slice(0, 6);
+  if (!summary && !consensus.length && !steps.length) return null;
+  return { summary, consensus, steps, needsToolWork };
+}
+
+// 모델이 최종안을 못 만들었을 때: 답변에서 첫 줄·목록만 뽑아 구조만 정리합니다.
+function teamFinalFallback(task, rounds) {
+  const allRounds = rounds || [];
+  const last = allRounds.length ? allRounds[allRounds.length - 1] : { agents: [] };
+  const lastCards = (last.agents || []).filter((c) => c && c.ok && c.text);
+  const allCards = allRounds.reduce((acc, r) => acc.concat((r.agents || []).filter((c) => c && c.ok && c.text)), []);
+  const cards = lastCards.length ? lastCards : allCards;
+  const firstLine = (t) => String(t || '').split(/\n/).map((l) => l.trim()).filter(Boolean)[0] || '';
+  const summary = (cards[0] && firstLine(cards[0].text))
+    || ('"' + teamBriefLine(task, 60) + '" — 직원 답변을 모아 정리했습니다.');
+  const consensus = cards.map((c) => (c.name || c.id) + ': ' + teamBriefLine(firstLine(c.text), 140)).slice(0, 4);
+  const steps = [];
+  for (const c of cards) {
+    for (const line of String(c.text || '').split(/\n/)) {
+      const m = line.match(/^\s*(?:[-•*]|\d[).])\s*(.+)$/);
+      if (!m) continue;
+      const text = m[1].trim();
+      if (!text || text.length > 120) continue;
+      if (steps.some((s) => s.text === text)) continue;
+      steps.push({ when: teamStepWhen('', text), text });
+      if (steps.length >= 6) break;
+    }
+    if (steps.length >= 6) break;
+  }
+  if (!steps.length) {
+    steps.push({ when: 'today', text: '직원 답변에서 바로 할 일 한 가지를 골라 실행한다.' });
+  }
+  const joined = allCards.map((c) => c.text).join('\n');
+  const needsToolWork = [];
+  const rules = [
+    [/날씨|기온|비가|우산|미세먼지/, '날씨 조회'],
+    [/이미지|그림|포스터|배너|카드뉴스/, '이미지 생성'],
+    [/전화|예약|문의|견적 요청/, '전화·예약'],
+    [/파일|엑셀|시트|문서/, '파일 수정']
+  ];
+  for (const rule of rules) {
+    if (rule[0].test(joined) && needsToolWork.indexOf(rule[1]) < 0) needsToolWork.push(rule[1]);
+  }
+  return {
+    summary: teamBriefLine(summary, 300),
+    consensus,
+    steps,
+    needsToolWork,
+    by: 'server',
+    byName: '댕댕 팀장(서버 정리)',
+    model: '',
+    note: '모델이 최종안을 만들지 못해 서버가 답변에서 구조만 정리했습니다.'
+  };
+}
+
+// 최종안: 빠른 모델(그록) → 제미나이 → 서버 구조화 순서
+async function teamFinalize(task, rounds) {
+  for (const id of TEAM_FINAL_ORDER) {
+    const auto = teamAuto(id);
+    if (!auto || !auto.enabled || !auto.client) continue;
+    try {
+      const result = await generateWithFallback(auto, teamFinalRequestFor(auto, task, rounds));
+      const parsed = teamNormalizeFinal(teamParseJson(result && result.text));
+      if (parsed) {
+        return Object.assign(parsed, {
+          by: auto.id,
+          byName: teamMemberView(auto).name,
+          model: (result && result.model) || ''
+        });
+      }
+      console.warn('[AI 오피스] 원팀 최종안 JSON 을 읽지 못해 다음 모델로 넘어갑니다: ' + teamBriefLine(result && result.text, 120));
+    } catch (err) {
+      console.warn('[AI 오피스] 원팀 최종안 ' + id + ' 실패: ' + (err && err.message ? err.message : err));
+    }
+  }
+  return teamFinalFallback(task, rounds);
 }
 
 function teamPendingView(auto) {
@@ -3273,10 +3537,15 @@ function teamFailureView(auto, message, ms) {
 }
 
 // 직원 한 명 호출 — 실패해도 던지지 않고 결과 카드로 돌려줍니다.
-async function runTeamMember(auto, task) {
+// round: 2 를 주면 1라운드 카드를 읽고 교차 회의 답을 씁니다.
+async function runTeamMember(auto, task, opts) {
+  const o = opts || {};
   const started = nowMs();
   try {
-    const result = await generateWithFallback(auto, teamRequestFor(auto, task));
+    const request = Number(o.round) === 2
+      ? teamRound2RequestFor(auto, task, o.round1 || [])
+      : teamRequestFor(auto, task);
+    const result = await generateWithFallback(auto, request);
     const text = String(result && result.text ? result.text : '').trim().slice(0, TEAM_REPLY_MAX);
     const ms = nowMs() - started;
     if (!text) return teamFailureView(auto, '답이 비어 있습니다. 잠시 뒤 다시 시도해 주세요.', ms);
@@ -3317,8 +3586,16 @@ function teamJobView(job) {
     ok: true,
     jobId: job.id,
     status: job.status,
+    stage: job.stage || 'round1',
     task: job.task,
     mode: job.mode,
+    depth: job.depth,
+    depthRequest: job.depthRequest,
+    roundsExecuted: job.roundsExecuted,
+    roundsPlanned: job.roundsPlanned,
+    roundReason: job.roundReason,
+    rounds: job.rounds || [],
+    final: job.final || null,
     picked: job.members.map((a) => a.id),
     reason: job.reason,
     skipped: job.skipped,
@@ -3329,22 +3606,64 @@ function teamJobView(job) {
   };
 }
 
-async function runTeamJob(job) {
-  const started = nowMs();
-  await Promise.allSettled(job.members.map((auto, i) => runTeamMember(auto, job.task).then((entry) => {
-    job.entries[i] = entry;
+// 1라운드(병렬) → 필요하면 2라운드 교차 회의 → 팀장 최종안.
+// job/teamPlan 어느 쪽이든 같은 이름의 칸을 써서 비동기·동기 응답이 같은 모양이 됩니다.
+async function runTeamRounds(run, task, picked) {
+  run.stage = 'round1';
+  const entries = new Array(picked.length).fill(null);
+  run.entries = entries;
+  await Promise.allSettled(picked.map((auto, i) => runTeamMember(auto, task).then((entry) => {
+    entries[i] = entry;
     return entry;
   })));
-  job.entries = job.members.map((auto, i) => job.entries[i] || teamFailureView(auto, '끝까지 답하지 못했습니다.', null));
-  job.totalMs = nowMs() - started;
-  job.status = 'done';
-  job.finishedAtMs = nowMs();
-  const okCount = job.entries.filter((e) => e.ok).length;
-  console.log('[AI 오피스] 원팀 실행 ' + job.id + ' — ' + job.members.map((a) => a.id).join('+') + ' · 성공 ' + okCount + '/' + job.entries.length + ' · ' + job.totalMs + 'ms');
+  const round1 = picked.map((auto, i) => entries[i] || teamFailureView(auto, '끝까지 답하지 못했습니다.', null));
+  run.entries = round1;
+  run.agents = round1;
+  run.rounds = [{ round: 1, label: '1라운드 · 각자 초안', agents: round1 }];
+
+  const survivors = picked.filter((auto, i) => round1[i] && round1[i].ok);
+  if (run.roundsPlanned >= 2 && survivors.length >= 2) {
+    run.stage = 'round2';
+    const second = new Array(survivors.length).fill(null);
+    await Promise.allSettled(survivors.map((auto, i) => runTeamMember(auto, task, { round: 2, round1 }).then((entry) => {
+      second[i] = entry;
+      return entry;
+    })));
+    const round2 = survivors.map((auto, i) => second[i] || teamFailureView(auto, '끝까지 답하지 못했습니다.', null));
+    run.rounds.push({ round: 2, label: '2라운드 · 교차 반론·보완', agents: round2 });
+    run.roundsExecuted = 2;
+  } else if (run.roundsPlanned >= 2) {
+    run.roundsExecuted = 1;
+    run.roundReason = String(run.roundReason || '') + ' (1라운드에서 답한 직원이 한 명뿐이라 교차 회의는 건너뛰었습니다.)';
+  } else {
+    run.roundsExecuted = 1;
+  }
+
+  run.stage = 'finalizing';
+  run.final = await teamFinalize(task, run.rounds);
+  run.stage = 'done';
+  return run;
 }
 
-function startTeamJob(task, mode, picked, reason, skipped) {
+async function runTeamJob(job) {
+  const started = nowMs();
+  try {
+    await runTeamRounds(job, job.task, job.members);
+  } catch (err) {
+    console.error('[AI 오피스] 원팀 실행 오류:', err && err.message ? err.message : err);
+    if (!job.final) job.final = teamFinalFallback(job.task, job.rounds || []);
+  }
+  job.totalMs = nowMs() - started;
+  job.status = 'done';
+  job.stage = 'done';
+  job.finishedAtMs = nowMs();
+  const okCount = (job.entries || []).filter((e) => e && e.ok).length;
+  console.log('[AI 오피스] 원팀 실행 ' + job.id + ' — ' + job.members.map((a) => a.id).join('+') + ' · ' + job.depth + '/' + job.roundsExecuted + '라운드 · 성공 ' + okCount + '/' + job.entries.length + ' · 최종안 ' + ((job.final && job.final.by) || '-') + ' · ' + job.totalMs + 'ms');
+}
+
+function startTeamJob(task, mode, picked, reason, skipped, depthPlan) {
   purgeTeamJobs();
+  const plan = depthPlan || { depth: TEAM_DEPTH_DEFAULT, rounds: 1, reason: '' };
   const job = {
     id: crypto.randomBytes(6).toString('hex'),
     task,
@@ -3354,6 +3673,14 @@ function startTeamJob(task, mode, picked, reason, skipped) {
     members: picked,
     entries: new Array(picked.length).fill(null),
     status: 'running',
+    stage: 'round1',
+    depth: plan.depth,
+    depthRequest: plan.requested,
+    roundsPlanned: plan.rounds,
+    roundsExecuted: plan.rounds,
+    roundReason: plan.reason,
+    rounds: [],
+    final: null,
     startedMs: nowMs(),
     finishedAtMs: null,
     totalMs: null,
@@ -3362,6 +3689,7 @@ function startTeamJob(task, mode, picked, reason, skipped) {
   teamJobs.set(job.id, job);
   runTeamJob(job).catch((err) => {
     job.status = 'done';
+    job.stage = 'done';
     job.finishedAtMs = nowMs();
     console.error('[AI 오피스] 원팀 실행 오류:', err && err.message ? err.message : err);
   });
@@ -3385,6 +3713,10 @@ async function postTeamRun(req, res) {
 
   const mode = body.mode === 'all' ? 'all' : 'auto';
   const wantsAsync = body.async === true || body.async === '1' || body.async === 'true';
+  const depthPlan = teamDepthPlan(task, body.depth);
+  depthPlan.requested = TEAM_DEPTHS.indexOf(String(body.depth || '').toLowerCase()) >= 0
+    ? String(body.depth || '').toLowerCase()
+    : TEAM_DEPTH_DEFAULT;
 
   let requestedIds = null;
   if (Array.isArray(body.agents)) {
@@ -3431,7 +3763,7 @@ async function postTeamRun(req, res) {
   }
 
   if (wantsAsync) {
-    const job = startTeamJob(task, mode, picked, plan.reason, skipped);
+    const job = startTeamJob(task, mode, picked, plan.reason, skipped, depthPlan);
     return sendJson(res, 202, Object.assign(teamJobView(job), {
       poll: '/api/team-run?job=' + job.id,
       waited: false
@@ -3439,17 +3771,37 @@ async function postTeamRun(req, res) {
   }
 
   const started = nowMs();
-  const entries = await Promise.all(picked.map((auto) => runTeamMember(auto, task)));
+  const run = {
+    task,
+    mode,
+    depth: depthPlan.depth,
+    depthRequest: depthPlan.requested,
+    roundsPlanned: depthPlan.rounds,
+    roundsExecuted: depthPlan.rounds,
+    roundReason: depthPlan.reason,
+    rounds: [],
+    final: null,
+    stage: 'round1'
+  };
+  await runTeamRounds(run, task, picked);
   const totalMs = nowMs() - started;
   return sendJson(res, 200, {
     ok: true,
     status: 'done',
+    stage: 'done',
     task,
     mode,
+    depth: run.depth,
+    depthRequest: run.depthRequest,
+    roundsExecuted: run.roundsExecuted,
+    roundsPlanned: run.roundsPlanned,
+    roundReason: run.roundReason,
+    rounds: run.rounds,
+    final: run.final,
     picked: picked.map((a) => a.id),
     reason: plan.reason,
     skipped,
-    agents: entries,
+    agents: run.agents || [],
     totalMs,
     at: nowIso()
   });
@@ -3480,6 +3832,12 @@ function getTeamRun(req, res, url) {
     }],
     lanes: TEAM_LANES.map((l) => ({ id: l.id, label: l.label, agents: l.agents.slice() })),
     defaultMode: 'auto',
+    defaultDepth: TEAM_DEPTH_DEFAULT,
+    depths: TEAM_DEPTHS.map((id) => ({
+      id,
+      label: id === 'quick' ? '빠른 답 (1라운드)' : (id === 'meeting' ? '교차 회의 (2라운드)' : '자동 회의 · 최종 정리')
+    })),
+    stages: ['round1', 'round2', 'finalizing', 'done'],
     maxPick: TEAM_WORKER_IDS.length,
     offline: teamOfflineNote(),
     now: nowIso()
@@ -3551,7 +3909,7 @@ function guideJson(req, url) {
       { method: 'DELETE', path: '/api/rooms/:id', description: '작업방과 그 방의 메시지를 지웁니다. (기본 방 directive·chat 은 지울 수 없습니다)' },
       { method: 'PATCH', path: '/api/rooms/:id/assignments', description: '방의 업무 분담판 역할/메모를 수정합니다. 본문: { assignments: [{ id, role, note }] } 또는 { id, role, note }' },
       { method: 'GET', path: '/api/team-run', description: 'AI 원팀 편성표(직원별 역할·연결 상태·자동 배분 규칙)를 돌려줍니다. ?job=<id> 를 붙이면 그 실행의 진행/결과를 돌려줍니다.' },
-      { method: 'POST', path: '/api/team-run', description: '팀장이 일 하나를 직원 2~3명(또는 전원)에게 나눠 주고 답을 모읍니다. 본문: { task, agents?, mode: "auto"|"all", async? } — async:true 면 바로 jobId 를 주고 GET /api/team-run?job=... 로 결과를 받습니다.' },
+      { method: 'POST', path: '/api/team-run', description: '팀장이 일 하나를 직원 2~3명(또는 전원)에게 나눠 주고, 필요하면 2라운드 교차 회의를 거친 뒤 팀장 최종안(final)까지 만듭니다. 본문: { task, agents?, mode: "auto"|"all", depth: "auto"|"quick"|"meeting", async? } — depth 기본 auto 는 지시 길이·신호로 1·2라운드를 정합니다. async:true 면 바로 jobId 를 주고 GET /api/team-run?job=... 로 stage(round1·round2·finalizing·done)·rounds·final 을 받습니다.' },
       { method: 'GET', path: '/api/backup', description: '전체 방·메시지·회의·분담판을 JSON 파일로 내려받습니다.' },
       { method: 'POST', path: '/api/backup/restore', description: '백업 JSON 을 보내 그 상태로 복구합니다. 본문은 GET /api/backup 이 준 파일 그대로입니다.' },
       { method: 'GET', path: '/api/settings', description: '오피스 설정(사용자 호칭·숨긴 직원 등)을 조회합니다.' },

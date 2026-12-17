@@ -115,14 +115,35 @@ function startServer(port, extraEnv, dataDirArg) {
 
 /* ---------------------- 모의 직원 API 서버 (OpenAI 호환) ---------------------- */
 
+// 최종안(팀장 검수) 요청에 돌려줄 기본 JSON — 테스트에서 갈아 끼웁니다.
+const DEFAULT_FINAL_REPLY = JSON.stringify({
+  summary: '가족여행은 예약 → 예산 확인 순서로 진행합니다.',
+  consensus: ['항공·숙소는 오늘 예약', '예산은 확인 필요'],
+  steps: [
+    { when: 'today', text: '항공권 후보 3개 비교하기' },
+    { when: 'later', text: '숙소 예약하고 일정표 정리' }
+  ],
+  needsToolWork: []
+});
+
+function systemTextOfParsed(parsed) {
+  if (!parsed) return '';
+  const instruction = parsed.systemInstruction || parsed.system_instruction;
+  if (instruction) return String((instruction.parts || []).map((p) => p.text).join(''));
+  const sys = (parsed.messages || []).find((m) => m.role === 'system');
+  return sys ? String(sys.content || '') : '';
+}
+
 async function startMockOpenAI(port, name, reply) {
   const state = {
     name,
     reply: reply || (name + ' 몫의 답입니다.'),
+    finalReply: DEFAULT_FINAL_REPLY,
     delayMs: REPLY_DELAY_MS,
     fail: false,
     failStatus: 500,
     failOnce: false,
+    finalFail: false,
     requests: []
   };
   const server = http.createServer((req, res) => {
@@ -131,9 +152,10 @@ async function startMockOpenAI(port, name, reply) {
     req.on('end', async () => {
       let parsed = null;
       try { parsed = JSON.parse(body); } catch (_) { parsed = null; }
-      state.requests.push({ method: req.method, url: req.url, headers: req.headers, body, parsed });
+      const isFinal = /팀장 검수/.test(systemTextOfParsed(parsed));
+      state.requests.push({ method: req.method, url: req.url, headers: req.headers, body, parsed, at: Date.now(), isFinal });
       if (state.delayMs) await sleep(state.delayMs);
-      if (state.fail || state.failOnce) {
+      if (state.fail || state.failOnce || (state.finalFail && isFinal)) {
         if (state.failOnce) state.failOnce = false;
         res.writeHead(state.failStatus, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { message: name + ' 모의 오류' } }));
@@ -146,7 +168,7 @@ async function startMockOpenAI(port, name, reply) {
         model: parsed && parsed.model,
         choices: [{
           index: 0,
-          message: { role: 'assistant', content: state.reply, reasoning: '추론' },
+          message: { role: 'assistant', content: isFinal ? state.finalReply : state.reply, reasoning: '추론' },
           finish_reason: 'stop'
         }]
       }));
@@ -163,6 +185,7 @@ async function startMockOpenAI(port, name, reply) {
 async function startMockGemini(port, reply) {
   const state = {
     reply: reply || '제미나이 몫의 답입니다.',
+    finalReply: DEFAULT_FINAL_REPLY,
     delayMs: REPLY_DELAY_MS,
     // 시간 초과 재현용: slowOnce 는 첫 요청만, slowAll 은 전부 느리게 답합니다.
     slowOnce: false,
@@ -170,6 +193,7 @@ async function startMockGemini(port, reply) {
     slowMs: 0,
     failOnce: false,
     failStatus: 500,
+    finalFail: false,
     requests: []
   };
   const server = http.createServer((req, res) => {
@@ -178,14 +202,15 @@ async function startMockGemini(port, reply) {
     req.on('end', async () => {
       let parsed = null;
       try { parsed = JSON.parse(body); } catch (_) { parsed = null; }
-      state.requests.push({ method: req.method, url: req.url, headers: req.headers, body, parsed });
+      const isFinal = /팀장 검수/.test(systemTextOfParsed(parsed));
+      state.requests.push({ method: req.method, url: req.url, headers: req.headers, body, parsed, at: Date.now(), isFinal });
       const slow = state.slowAll || state.slowOnce;
       if (state.slowOnce) state.slowOnce = false;
       if (state.delayMs) await sleep(state.delayMs);
       if (slow && state.slowMs) await sleep(state.slowMs);
       // 시간 초과로 클라이언트(fetch)가 끊긴 뒤에는 응답을 쓸 곳이 없습니다.
       if (res.writableEnded || res.destroyed) return;
-      if (state.failOnce) {
+      if (state.failOnce || (state.finalFail && isFinal)) {
         state.failOnce = false;
         res.writeHead(state.failStatus, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { code: state.failStatus, message: '제미나이 모의 오류 ' + state.failStatus } }));
@@ -194,7 +219,7 @@ async function startMockGemini(port, reply) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         candidates: [{
-          content: { role: 'model', parts: [{ text: state.reply }] },
+          content: { role: 'model', parts: [{ text: isFinal ? state.finalReply : state.reply }] },
           finishReason: 'STOP'
         }]
       }));
@@ -221,13 +246,16 @@ function systemPromptOf(mock, index) {
   return sys ? String(sys.content || '') : '';
 }
 
-function userTextOf(mock) {
-  const req = mock.state.requests[mock.state.requests.length - 1];
+function userTextOfRequest(req) {
   if (!req || !req.parsed) return '';
   if (Array.isArray(req.parsed.contents)) {
     return (req.parsed.contents || []).map((c) => (c.parts || []).map((p) => p.text).join('')).join('\n');
   }
   return (req.parsed.messages || []).filter((m) => m.role !== 'system').map((m) => String(m.content || '')).join('\n');
+}
+
+function userTextOf(mock) {
+  return userTextOfRequest(mock.state.requests[mock.state.requests.length - 1]);
 }
 
 /* ------------------------------- 테스트 본문 ------------------------------- */
@@ -267,8 +295,15 @@ async function main() {
     const numbers = await post(api, '/api/team-run', { task: '이번 달 배달 수수료랑 광고비 넣어서 정산 수치 계산해줘' });
     ok(numbers.json && numbers.json.picked.join(',') === 'nvidia,groq', '수치·계산 → 엔비디아 + 그록', JSON.stringify(numbers.json && numbers.json.picked));
 
+    const allMark = {};
+    const allStartedAt = Date.now();
+    ['gemini', 'exaone', 'nvidia', 'groq'].forEach((id) => { allMark[id] = mocks[id].state.requests.length; });
     const all = await post(api, '/api/team-run', { task: '이 일 전체적으로 종합 검수해줘' });
     ok(all.json && all.json.picked.length === 4, '종합·검수 → 네 명 모두', JSON.stringify(all.json && all.json.picked));
+    const allTimes = ['gemini', 'exaone', 'nvidia', 'groq']
+      .map((id) => { const r = mocks[id].state.requests[allMark[id]]; return r ? r.at - allStartedAt : null; })
+      .filter((t) => t !== null);
+    const allRoundGap = allTimes.length === 4 ? Math.max.apply(null, allTimes) - Math.min.apply(null, allTimes) : -1;
 
     const forced = await post(api, '/api/team-run', { task: '가볍게 한 줄만', mode: 'all' });
     ok(forced.json && forced.json.picked.length === 4, 'mode:"all" → 네 명 모두', JSON.stringify(forced.json && forced.json.picked));
@@ -290,11 +325,12 @@ async function main() {
     ok(idea.json && Array.isArray(idea.json.agents) && idea.json.agents.length === 2, '편성한 직원 수만큼 답 카드가 옴');
     ok(idea.json && idea.json.agents.every((a) => a.ok === true && a.text), '카드마다 ok:true 와 본문', JSON.stringify(idea.json && idea.json.agents.map((a) => [a.id, a.ok, a.text && a.text.slice(0, 20)])));
     ok(idea.json && idea.json.agents.every((a) => typeof a.ms === 'number' && a.ms >= REPLY_DELAY_MS - 30), '카드마다 걸린 시간(ms)', JSON.stringify(idea.json && idea.json.agents.map((a) => a.ms)));
-    ok(idea.json && idea.json.totalMs < REPLY_DELAY_MS * idea.json.agents.length, '병렬 호출 (합계 < 한 명씩 걸린 시간의 합)', String(idea.json && idea.json.totalMs));
+    // 병렬 확인: 1라운드 네 요청이 거의 동시에 떠야 합니다. (뒤에 2라운드·최종안이 붙어 합계 시간으로는 잴 수 없음)
+    ok(allRoundGap >= 0 && allRoundGap < REPLY_DELAY_MS, '1라운드는 병렬 호출 (네 요청이 거의 동시에 출발)', String(allRoundGap) + 'ms');
     ok(idea.json && idea.json.agents.every((a) => a.role && a.focus && a.emoji), '카드에 역할·담당 범위·이모지가 붙음');
 
-    const geminiSys = systemPromptOf(mocks.gemini);
-    const exaoneSys = systemPromptOf(mocks.exaone);
+    const geminiSys = systemPromptOf(mocks.gemini, 0);
+    const exaoneSys = systemPromptOf(mocks.exaone, 0);
     ok(/아이디어/.test(geminiSys) && /아이디어/.test(exaoneSys) === false, '제미나이에게 아이디어·카피 몫을 맡김');
     ok(/한국어 감각|실행 문장/.test(exaoneSys), '엑사원에게 한국어 감각·실행 문장 몫을 맡김');
     ok(/제미나이/.test(geminiSys) && /엑사원/.test(exaoneSys), '각자 자기 이름의 시스템 프롬프트를 그대로 이어받음');
@@ -304,7 +340,7 @@ async function main() {
     ok(exaoneBody && exaoneBody.max_tokens === 3072, '엑사원은 추론 토큰이 본문을 비우지 않게 3072 토큰을 줌', JSON.stringify(exaoneBody && exaoneBody.max_tokens));
     ok(geminiBody && geminiBody.generationConfig && geminiBody.generationConfig.maxOutputTokens === 1024, '다른 직원은 1024 토큰', JSON.stringify(geminiBody && geminiBody.generationConfig));
 
-    const nvidiaSys = systemPromptOf(mocks.nvidia);
+    const nvidiaSys = systemPromptOf(mocks.nvidia, 0);
     ok(/수치/.test(nvidiaSys) && /논리 검증/.test(nvidiaSys), '엔비디아에게 수치·논리 검증 몫을 맡김');
     const nvidiaTexts = mocks.nvidia.state.requests
       .map((r) => (r.parsed && Array.isArray(r.parsed.messages)
@@ -415,6 +451,8 @@ async function main() {
     ok(roster.json.leader && roster.json.leader.id === 'pickle' && roster.json.leader.name === '댕댕', '팀장은 피클AI(댕댕)');
     ok(roster.json.optional.length === 1 && roster.json.optional[0].id === 'muse', '메타 뮤즈는 선택 슬롯으로 따로');
     ok(roster.json.lanes.length === 5, '배분 규칙 5줄(아이디어·구조·수치·반론·전체)');
+    ok(roster.json.defaultDepth === 'auto' && roster.json.depths.length === 3, '기본은 자동 회의(auto), 깊이 3가지(auto·quick·meeting)', JSON.stringify(roster.json.depths));
+    ok(roster.json.stages.join(',') === 'round1,round2,finalizing,done', 'stage 목록을 함께 알려 줌', JSON.stringify(roster.json.stages));
 
     console.log('\n[6] 오피스 대화는 건드리지 않음');
 
@@ -426,7 +464,88 @@ async function main() {
     const state = await api('/api/state');
     ok(state.json && !state.json.roomList.some((r) => r.id === 'team'), 'team 이라는 방도 생기지 않음');
 
-    console.log('\n[7] 키가 없으면 조용히 503');
+    console.log('\n[7] 자동 회의 깊이 (depth)');
+
+    const quickForced = await post(api, '/api/team-run', { task: '이번 주말 가족 모임 계획 세우고 비교해줘', depth: 'quick' });
+    ok(quickForced.json && quickForced.json.depth === 'quick', 'depth:quick → 1라운드로 고정', JSON.stringify(quickForced.json && quickForced.json.depth));
+    ok(quickForced.json && quickForced.json.roundsExecuted === 1 && quickForced.json.rounds.length === 1, 'quick 은 rounds 도 1개', JSON.stringify(quickForced.json && quickForced.json.roundsExecuted));
+    ok(quickForced.json && quickForced.json.final && quickForced.json.final.summary, 'quick 이어도 팀장 최종안은 만듬');
+
+    const autoShort = await post(api, '/api/team-run', { task: '한 줄로만 말해줘' });
+    ok(autoShort.json && autoShort.json.depth === 'quick' && autoShort.json.roundsExecuted === 1,
+      '짧은 확인 지시 → 자동으로 1라운드', JSON.stringify(autoShort.json && [autoShort.json.depth, autoShort.json.roundReason]));
+    ok(autoShort.json && /1라운드/.test(autoShort.json.roundReason || ''), '왜 1라운드인지 이유를 남김', autoShort.json && autoShort.json.roundReason);
+
+    const autoMeeting = await post(api, '/api/team-run', { task: '주말 장보기 계획과 예산을 비교해서 추천해줘' });
+    ok(autoMeeting.json && autoMeeting.json.depth === 'meeting' && autoMeeting.json.roundsExecuted === 2,
+      '추천·비교·계획 지시 → 자동으로 2라운드', JSON.stringify(autoMeeting.json && [autoMeeting.json.depth, autoMeeting.json.roundsExecuted]));
+    ok(autoMeeting.json && /신호|추천|비교|계획/.test(autoMeeting.json.roundReason || ''), '자동 판단 이유에 걸린 신호를 적음', autoMeeting.json && autoMeeting.json.roundReason);
+    ok(autoMeeting.json && autoMeeting.json.rounds.length === 2 && autoMeeting.json.rounds[1].agents.length >= 2,
+      '2라운드 카드가 1라운드 성공 직원 수만큼', JSON.stringify(autoMeeting.json && autoMeeting.json.rounds.map((r) => r.agents.length)));
+    ok(autoMeeting.json && autoMeeting.json.rounds[1].agents.every((a) => a.ok && a.text), '2라운드 카드에 반론·보완 답이 담김');
+    ok(autoMeeting.json && autoMeeting.json.rounds[0].label && autoMeeting.json.rounds[1].label, '라운드마다 이름표(label)', JSON.stringify(autoMeeting.json && autoMeeting.json.rounds.map((r) => r.label)));
+
+    const meetingGroqReqs = mocks.groq.state.requests.filter((r) => !r.isFinal && /\[2라운드\]/.test(systemTextOfParsed(r.parsed)));
+    const round2UserText = meetingGroqReqs.length ? userTextOfRequest(meetingGroqReqs[meetingGroqReqs.length - 1]) : '';
+    ok(meetingGroqReqs.length >= 1, '2라운드 요청이 실제로 나감', String(meetingGroqReqs.length));
+    ok(/다른 직원 1라운드 요점/.test(round2UserText), '2라운드 프롬프트에 동료 요점 요약이 들어감', round2UserText.slice(0, 160));
+    ok(/엔비디아|제미나이|엑사원/.test(round2UserText), '누구의 요점인지 이름이 붙음');
+    ok(/3~5줄/.test(round2UserText), '2라운드는 짧게(3~5줄) 쓰도록 지시');
+
+    const longAuto = await post(api, '/api/team-run', {
+      task: '다음 주 가족여행 준비를 위해 항공과 숙소를 알아보고 첫날 저녁 식당 후보와 둘째 날 일정을 함께 짜 주세요.'
+    });
+    ok(longAuto.json && longAuto.json.depth === 'meeting', '25자 이상 긴 복합 지시 → 2라운드', JSON.stringify(longAuto.json && longAuto.json.roundReason));
+
+    console.log('\n[8] 비동기 단계(stage)와 최종안');
+
+    const staged = await post(api, '/api/team-run', { task: '가족여행 짐 싸기 계획을 비교해서 정리해줘', async: true });
+    ok(staged.json && ['round1', 'round2', 'finalizing', 'done'].indexOf(staged.json.stage) >= 0, '시작 응답에도 stage 가 있음', staged.json && staged.json.stage);
+    ok(staged.json && staged.json.roundsPlanned === 2 && staged.json.roundsExecuted === 2, '자동 판단 결과(2라운드 예정)를 바로 알려 줌');
+    const seenStages = [];
+    const addStage = (s) => { if (s && seenStages.indexOf(s) < 0) seenStages.push(s); };
+    addStage(staged.json && staged.json.stage);
+    const stagedDone = await waitFor(async () => {
+      const r = await api('/api/team-run?job=' + staged.json.jobId);
+      if (r.json && r.json.stage) addStage(r.json.stage);
+      return r.json && r.json.status === 'done' ? r.json : null;
+    }, 25000, 40);
+    ok(stagedDone, '2라운드 작업이 끝까지 돔');
+    ok(seenStages.indexOf('round2') >= 0 || seenStages.indexOf('finalizing') >= 0, '폴링 중 stage 가 round2·finalizing 을 거침', seenStages.join(' → '));
+    ok(stagedDone && stagedDone.stage === 'done', '끝나면 stage:done');
+    ok(stagedDone && stagedDone.roundsExecuted === 2 && stagedDone.rounds.length === 2, '2라운드 실행 기록이 남음');
+    ok(stagedDone && stagedDone.final && stagedDone.final.summary, 'final 에 한 줄 핵심 결론');
+    ok(stagedDone && Array.isArray(stagedDone.final.consensus) && stagedDone.final.consensus.length > 0, 'final 에 결정·주의점 목록');
+    ok(stagedDone && Array.isArray(stagedDone.final.steps) && stagedDone.final.steps.some((s) => s.when === 'today') && stagedDone.final.steps.some((s) => s.when === 'later'), 'steps 가 오늘/나중 할 일로 나뉨', JSON.stringify(stagedDone && stagedDone.final.steps));
+    ok(stagedDone && Array.isArray(stagedDone.final.needsToolWork), 'needsToolWork 는 항상 배열');
+    ok(stagedDone && stagedDone.final.by === 'groq', '최종안은 빠른 모델(그록)이 맡음', stagedDone && stagedDone.final.by);
+
+    console.log('\n[9] 최종안 JSON 읽기 (코드펜스 · 도구 필요 항목)');
+
+    mocks.groq.state.finalReply = '```json\n' + JSON.stringify({
+      summary: '내일 비 소식이라 우산을 챙깁니다.',
+      consensus: ['오전에 비', '오후는 맑음'],
+      steps: [{ when: 'today', text: '우산 챙기기' }, { when: 'later', text: '주말 일정 확인' }],
+      needsToolWork: ['날씨 조회', '이미지 생성']
+    }) + '\n```';
+    const toolFinal = await post(api, '/api/team-run', { task: '내일 날씨 보고 나들이 준비 정리해줘', depth: 'quick' });
+    mocks.groq.state.finalReply = DEFAULT_FINAL_REPLY;
+    ok(toolFinal.json && toolFinal.json.final && toolFinal.json.final.summary.indexOf('우산') >= 0, '코드펜스에 싸인 JSON 도 읽음', toolFinal.json && toolFinal.json.final && toolFinal.json.final.summary);
+    ok(toolFinal.json && toolFinal.json.final.needsToolWork.join(',').indexOf('날씨') >= 0, 'needsToolWork 를 그대로 전달', JSON.stringify(toolFinal.json && toolFinal.json.final && toolFinal.json.final.needsToolWork));
+
+    console.log('\n[10] 최종안 fallback (모델 둘 다 실패 → 서버 정리)');
+
+    mocks.groq.state.finalFail = true;
+    mocks.gemini.state.finalFail = true;
+    const fb = await post(api, '/api/team-run', { task: '가게 홍보 문구 정리해줘', depth: 'quick' });
+    mocks.groq.state.finalFail = false;
+    mocks.gemini.state.finalFail = false;
+    ok(fb.json && fb.json.final && fb.json.final.by === 'server', '그록·제미나이가 모두 실패하면 서버가 구조만 정리', JSON.stringify(fb.json && fb.json.final && fb.json.final.by));
+    ok(fb.json && fb.json.final.summary && fb.json.final.steps.length > 0, 'fallback 도 summary·steps 를 채움');
+    ok(fb.json && /서버/.test(fb.json.final.note || ''), 'fallback 임을 note 로 알림', fb.json && fb.json.final && fb.json.final.note);
+    ok(fb.json && fb.json.final.by !== 'groq', '실패한 모델 이름을 최종안 작성자로 적지 않음');
+
+    console.log('\n[11] 키가 없으면 조용히 503');
 
     const empty = startServer(3365);
     try {
