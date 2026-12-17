@@ -1086,8 +1086,11 @@ registerAutoAgent({
   timeoutMs: OPENROUTER_TIMEOUT_MS,
   contextLimit: OPENROUTER_CONTEXT,
   maxReply: OPENROUTER_MAX_REPLY,
-  // 추론 모델이 걸리면 1024 토큰을 추론에 다 쓰고 본문이 비는 일이 있어 넉넉히 줍니다.
-  maxOutputTokens: 2048,
+  maxOutputTokens: 1024,
+  // 무료 라우터가 추론 모델을 고르면 1024 토큰을 추론에 다 쓰고 본문 없이 끝납니다.
+  // 그때는 서버가 예비 모델로 한 번 더 불러 답을 받습니다. (isModelUnavailable 의 err.truncated)
+  // 추론이 끝날 때까지 오래 기다리는 것보다 잘린 즉시 예비 모델로 넘기는 편이 빠릅니다.
+  retryOnTimeout: 1,
   client: OPENROUTER_ENABLED
     ? OpenRouter.createClient({ apiKey: OPENROUTER_API_KEY, model: OPENROUTER_MODEL, baseUrl: OPENROUTER_API_URL, timeoutMs: OPENROUTER_TIMEOUT_MS })
     : null
@@ -3319,8 +3322,6 @@ const TEAM_MEMBER = {
     role: '확장 시선 · 대안',
     focus: '다른 모델의 각도, 대안 아이디어, 넷이 놓친 시선',
     temperature: 0.75,
-    // 무료 라우터가 추론 모델을 고를 때가 있어, 추론 토큰이 본문을 비우지 않게 넉넉히 줍니다. (엑사원과 같은 이유)
-    maxOutputTokens: 3072,
     brief: [
       '[네 몫] 확장 시선과 대안.',
       '- 첫 줄에 네 결론 한 줄.',
@@ -3743,12 +3744,16 @@ function teamPendingView(auto) {
 }
 
 function teamFailureView(auto, message, ms) {
+  const raw = String(message || '답을 받지 못했습니다.');
+  const text = /abort|timed?\s?out|시간 초과|timeout/i.test(raw)
+    ? '시간 초과로 답을 받지 못했습니다. (모델이 붐빌 때 생깁니다 — 잠시 뒤 다시 시도해 주세요.)'
+    : raw;
   return Object.assign(teamMemberView(auto), {
     ok: false,
     status: 'error',
     text: '',
     ms: Number.isFinite(Number(ms)) ? Number(ms) : null,
-    error: String(message || '답을 받지 못했습니다.').slice(0, 300)
+    error: text.slice(0, 300)
   });
 }
 
