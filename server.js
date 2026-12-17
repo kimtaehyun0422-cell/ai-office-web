@@ -644,6 +644,12 @@ function registerAutoAgent(def) {
     contextLimit: def.contextLimit || def.module.CONTEXT_MESSAGES || 12,
     maxReply: def.maxReply || 1500,
     maxOutputTokens: def.maxOutputTokens || 1024,
+    // 마지막으로 답한 때 / 실패한 때와 그 이유 — /api/state 의 office.<직원> 에서 볼 수 있습니다.
+    // (키가 맞는지, 한도에 걸렸는지 화면만 보고도 알 수 있게 메모리에만 남깁니다)
+    lastSuccessAt: null,
+    lastErrorAt: null,
+    lastError: null,
+    lastErrorStatus: null,
     state: { queue: [], busy: false, handled: new Set() }
   };
   autoAgents.push(auto);
@@ -769,7 +775,10 @@ async function processAutoQueue(auto) {
       try {
         await replyAsAuto(auto, item);
       } catch (err) {
-        // 오류는 로그만 남기고 서버는 계속 돌아갑니다.
+        // 오류는 로그와 직원 상태에 남기고 서버는 계속 돌아갑니다.
+        auto.lastError = String(err && err.message ? err.message : err).slice(0, 300);
+        auto.lastErrorAt = nowIso();
+        auto.lastErrorStatus = err && err.status ? Number(err.status) : null;
         console.error('[AI 오피스] ' + auto.label + ' 응답 실패:', err && err.message ? err.message : err);
       }
     }
@@ -922,6 +931,9 @@ async function replyAsAuto(auto, item) {
   if (roomKind(room) !== 'directive' && mtNow.active && mtNow.nextAgentId !== agent.id) return false;
 
   agent.lastSeen = nowIso();
+  auto.lastSuccessAt = nowIso();
+  auto.lastError = null;
+  auto.lastErrorStatus = null;
   const posted = addMessage({
     room,
     sender: agent.id,
@@ -1874,7 +1886,12 @@ function autoStatus(autoOrId) {
     timeoutMs: auto.timeoutMs,
     agentId: auto.id,
     keyConfigured: auto.enabled,
-    hidden: isAgentHidden(auto.id)
+    hidden: isAgentHidden(auto.id),
+    // 마지막 성공/실패 (실패 이유를 화면·상태에서 바로 알 수 있게)
+    lastSuccessAt: auto.lastSuccessAt || null,
+    lastErrorAt: auto.lastErrorAt || null,
+    lastError: auto.lastError || null,
+    lastErrorStatus: auto.lastErrorStatus === null || auto.lastErrorStatus === undefined ? null : Number(auto.lastErrorStatus)
   };
 }
 

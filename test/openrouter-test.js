@@ -302,6 +302,8 @@ async function integrationSuite() {
     }, 10000, 100);
     ok(!!reply, '오픈라우터가 자동으로 답장함', ctx.logs.join('').slice(-400));
     ok(reply && reply.text === '무료 라우터 응답입니다.', '앞뒤 공백을 빼고 답변만 올라감', reply && reply.text);
+    const afterOk = await api('/api/state');
+    ok(!!afterOk.json.office.openrouter.lastSuccessAt, '답한 시각이 office.openrouter.lastSuccessAt 에 남음');
 
     const req = mock.state.requests[mock.state.requests.length - 1];
     const reqBody = req ? JSON.parse(req.body) : {};
@@ -379,6 +381,9 @@ async function integrationSuite() {
     ok(health.status === 200 && health.json.ok === true, '한도 오류 뒤에도 서버가 살아 있음');
     ok((await staffCount(api, 'directive', 'openrouter')) === beforeErr, '한도 오류일 때는 메시지를 올리지 않음');
     ok(ctx.logs.join('').includes('오픈라우터 응답 실패'), '오류는 서버 로그에만 남김');
+    r = await api('/api/state');
+    ok(r.json.office.openrouter.lastErrorStatus === 429 && /free-models-per-day|429/.test(String(r.json.office.openrouter.lastError || '')),
+      '실패 이유가 office.openrouter.lastError 에 남음', JSON.stringify(r.json.office.openrouter.lastError));
     mock.reset();
 
     /* ---- 재시작해도 중복 등록 없음 ---- */
